@@ -136,8 +136,17 @@ class GitHub(Case):
         self.assertEqual(card['description'].split('\n'), [
             '💬 댓글 · **guest** · [보기](https://github.com/c12)', '> me too', '✅ 승인 · 메인테이너 **kim** · [보기](https://github.com/r10)',
             '❌ 수정 요청 · 메인테이너 **kim** · [보기](https://github.com/r9)', '> please rename', '💬 코드 댓글 · 메인테이너 **kim** · [보기](https://github.com/l8)', '> why?',
-            '💬 댓글 · 봇 **helper** · [보기](https://github.com/c7)', '> coverage', '🎉 병합 · 메인테이너 **lee** · [보기](https://github.com/them/project/pull/5)'])
+            '🎉 병합 · 메인테이너 **lee** · [보기](https://github.com/them/project/pull/5)'])
         self.assertEqual((card['title'], card['url'], card['footer']['text'], card['color']), ('them/project#5 Fix 5', 'https://github.com/them/project/pull/5', 'GitHub · them/project#5', forges.GREEN))
+
+    def test_robots_do_not_talk_but_act(self):
+        robot = user('helper', 'Bot')
+        World.answers['/notifications'] = [
+            self.thread(1, updated=ago(7), timeline=[self.comment(7, user=robot), self.review(7, 'commented', 'no quota') | dict(user=robot), self.review(7, 'approved') | dict(user=robot)],
+                        lines=[dict(id=1, created_at=ago(7), user=robot, body='nit', html_url='https://github.com/l7', author_association='NONE')]),
+            self.thread(2, updated=ago(6), timeline=[self.comment(7, user=robot), dict(event='merged', created_at=ago(6), actor=robot)])]
+        self.run_it()
+        self.assertEqual(self.text(), '🎉 병합 · 봇 **helper** · [보기](https://github.com/them/project/pull/2)')
 
     def test_asked_and_assigned(self):
         ask, assign = (lambda name: dict(event='review_requested', created_at=ago(8), actor=user('kim'), requested_reviewer=user(name))), (
@@ -208,7 +217,7 @@ class GitHub(Case):
         self.assertLessEqual({'is:pr', 'is:open', 'is:public', 'author:me', '-user:me'}, set(search.split()))
 
     def test_odd_answers_about_test_results(self):
-        commit = dict(statusCheckRollup=dict(first=dict(nodes=[None, dict(result='TIMED_OUT', at=ago(8))]), last=dict(nodes=[])))
+        commit = dict(statusCheckRollup=dict(first=dict(nodes=[None, dict(name='x', result='TIMED_OUT', at=ago(8))]), last=dict(nodes=[])))
         World.answers['/graphql'] = dict(data=dict(search=dict(nodes=[None, self.failing() | dict(commits=dict(nodes=[])), self.failing() | dict(commits=dict(nodes=[dict(commit=commit)]))])),
                                          errors=[dict(message=SECRET)])
         self.run_it()
@@ -219,14 +228,14 @@ class GitHub(Case):
             self.run_it()
 
     def failing(self, *results, url='https://github.com/them/project/pull/5'):
-        half = dict(nodes=[dict(result=r, at=at) for r, at in results])
+        half = dict(nodes=[dict(name=f'test_{i}', result=r, at=at) for i, (r, at) in enumerate(results, 1)])
         commit = dict(statusCheckRollup=dict(first=half, last=half) if results else None)
         return dict(number=5, title='Fix 5', url=url, repository=dict(nameWithOwner='them/project'), commits=dict(nodes=[dict(commit=commit)]))
 
     def test_a_failed_test_is_one_short_line(self):
         World.answers['/graphql'] = dict(data=dict(search=dict(nodes=[self.failing(('SUCCESS', ago(9)), ('FAILURE', ago(8)), ('ERROR', ago(4)), (None, None)), self.failing()])))
         self.run_it()
-        self.assertEqual(self.text(), '❌ 실패 · [보기](https://github.com/them/project/pull/5/checks)')
+        self.assertEqual(self.text(), '❌ 실패 (test\\_2) · [보기](https://github.com/them/project/pull/5/checks)')
 
     def test_a_failure_is_told_once_and_joins_the_comments(self):
         World.answers['/graphql'] = dict(data=dict(search=dict(nodes=[self.failing(('FAILURE', ago(30)), ('FAILURE', ago(8)))])))
@@ -427,9 +436,9 @@ class Codeberg(Case):
         World.answers |= {'/repos/issues/search': [dict(number=5, title='Fix 5', html_url=self.page, repository=dict(full_name='them/project')),
                                                    dict(number=6, title='Mine', html_url='x', repository=dict(full_name='me/mine'))],
                           '/repos/them/project/pulls/5': dict(head=dict(sha='abc')),
-                          '/repos/them/project/commits/abc/status': dict(statuses=[dict(status='success', created_at=ago(9)), dict(status='failure', created_at=ago(8))])}
+                          '/repos/them/project/commits/abc/status': dict(statuses=[dict(context='lint', status='success', created_at=ago(9)), dict(context='build', status='failure', created_at=ago(8))])}
         self.run_it('codeberg')
-        self.assertEqual(self.text(), f'❌ 실패 · [보기]({self.page})')
+        self.assertEqual(self.text(), f'❌ 실패 (build) · [보기]({self.page})')
         self.assertFalse([path for path, *_ in World.requests if 'me/mine' in path])
         World.answers['/repos/them/project/pulls/5'] = 502
         with self.assertRaisesRegex(web.Problem, 'pull request: 502'):

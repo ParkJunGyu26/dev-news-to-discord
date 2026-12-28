@@ -11,6 +11,7 @@ GREEN, RED, BLUE = 0x2DA44E, 0xCF222E, 0x0969DA
 MAINTAINER, BOT = '메인테이너', '봇'
 COMMENT, LINES, REVIEW, APPROVED, CHANGES = ('💬 댓글', BLUE), ('💬 코드 댓글', BLUE), ('📝 리뷰', BLUE), ('✅ 승인', GREEN), ('❌ 수정 요청', RED)
 MERGED, CLOSED, REOPENED, ASK_ME, ASSIGN_ME, FAILED = ('🎉 병합', GREEN), ('🚪 닫음', RED), ('🔁 다시 엶', BLUE), ('👀 나에게 리뷰 요청', BLUE), ('👉 나를 담당자로 지정', BLUE), ('❌ 실패', RED)
+TALK = {what for what, _ in (COMMENT, LINES, REVIEW, APPROVED, CHANGES)}
 
 
 def moment(text):
@@ -27,6 +28,12 @@ def login(user):
 
 def event(at, who, role, what, words, link):
     return Event(moment(at), who, role, what[0], words, link, what[1])
+
+
+def failure(repo, pull, url, link, failed):
+    """failed: (time, name) of every failed test. The first one counts, so that the same commit is told once."""
+    at, name = min(failed, key=lambda f: moment(f[0]))
+    return Thread(repo, str(pull['number']), pull['title'], url, moment(at), ''), event(at, None, name, FAILED, None, link)
 
 
 def pages(read):
@@ -112,7 +119,7 @@ class GitHub:
 
     def failures(self):
         """The first failed test of the newest commit of each of my open pull requests."""
-        checks = '{nodes{... on CheckRun{result:conclusion at:completedAt} ... on StatusContext{result:state at:createdAt}}}'
+        checks = '{nodes{... on CheckRun{name result:conclusion at:completedAt} ... on StatusContext{name:context result:state at:createdAt}}}'
         query = ('query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{number title url repository{nameWithOwner} commits(last:1){nodes{commit{'
                  'statusCheckRollup{first:contexts(first:100)' + checks + ' last:contexts(last:100)' + checks + '}}}}}}}}')
         search = f'is:pr is:open is:public archived:false author:{self.me} -user:{self.me} sort:updated-desc'
@@ -123,10 +130,9 @@ class GitHub:
             raise Problem('test results', 'no answer')
         for pull in filter(None, answer['data']['search']['nodes']):
             checks = (pull['commits']['nodes'] or [{'commit': {}}])[0]['commit'].get('statusCheckRollup') or {}
-            failed = [c['at'] for part in checks.values() for c in part['nodes'] if c and c.get('at') and c['result'] in ('FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE')]
+            failed = [(c['at'], c['name']) for part in checks.values() for c in part['nodes'] if c and c.get('at') and c['result'] in ('FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE')]
             if failed:
-                at = min(failed, key=moment)
-                yield Thread(pull['repository']['nameWithOwner'], str(pull['number']), pull['title'], pull['url'], moment(at), ''), event(at, None, '', FAILED, None, pull['url'] + '/checks')
+                yield failure(pull['repository']['nameWithOwner'], pull, pull['url'], pull['url'] + '/checks', failed)
 
 
 class Codeberg:
@@ -183,7 +189,6 @@ class Codeberg:
                 if problem.status not in GONE:
                     raise
                 continue  # Not public.
-            failed = [s['created_at'] for s in statuses if s['status'] in ('failure', 'error')]
+            failed = [(s['created_at'], s['context']) for s in statuses if s['status'] in ('failure', 'error')]
             if failed:
-                at = min(failed, key=moment)
-                yield Thread(repo, str(pull['number']), pull['title'], pull['html_url'], moment(at), ''), event(at, None, '', FAILED, None, pull['html_url'])
+                yield failure(repo, pull, pull['html_url'], pull['html_url'], failed)

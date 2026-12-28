@@ -9,7 +9,7 @@ import os
 import re
 import sys
 
-from forges import BLUE, Codeberg, GitHub, moment
+from forges import BLUE, BOT, TALK, Codeberg, GitHub, moment
 from web import GONE, Problem, call
 
 FORGES = {'github': (GitHub, 'NOTIFICATIONS_TOKEN'), 'codeberg': (Codeberg, 'CODEBERG_TOKEN')}
@@ -55,10 +55,10 @@ def plain(text, length=200):
 
 def card(forge, thread, events, after, until):
     """What Discord shows of one thread, or None. Every event belongs to exactly one run, by its own time."""
-    new = sorted((e for e in events if after < e.at <= until and e.who != forge.me), key=lambda e: e.at)
+    new = sorted((e for e in events if after < e.at <= until and e.who != forge.me and not (e.role == BOT and e.what in TALK)), key=lambda e: e.at)
     lines, length = [], 0
     for index, e in enumerate(new):
-        who = f' · {e.role} **{plain(e.who, 40)}**'.replace('  ', ' ') if e.who else ''
+        who = f' · {e.role} **{plain(e.who, 40)}**'.replace('  ', ' ') if e.who else f' ({plain(e.role, 60)})'
         line = f'{e.what}{who} · [보기]({e.link})' + (f'\n> {words}' if (words := plain(e.words)) else '')
         length += len(line) + 1
         if length > 3000:
