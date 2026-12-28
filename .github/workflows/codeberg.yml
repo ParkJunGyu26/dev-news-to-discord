@@ -1,7 +1,7 @@
 name: Codeberg 소식 보내기
 on:
   schedule:
-    - cron: '17,37,57 * * * *'
+    - cron: '1,21,41 * * * *'
   workflow_dispatch:
 permissions:
   actions: read
