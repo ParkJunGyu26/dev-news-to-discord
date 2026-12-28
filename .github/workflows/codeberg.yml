@@ -1,0 +1,22 @@
+name: Codeberg 소식 보내기
+on:
+  schedule:
+    - cron: '17,37,57 * * * *'
+  workflow_dispatch:
+permissions:
+  actions: read
+  contents: read
+concurrency: codeberg
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 notify.py codeberg
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          CODEBERG_TOKEN: ${{ secrets.CODEBERG_TOKEN }}
+          DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}

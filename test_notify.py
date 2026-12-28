@@ -1,0 +1,491 @@
+"""GitHub, Codeberg and Discord are played by one small server on this computer."""
+from collections import namedtuple
+from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import contextlib
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import threading
+import unittest
+from unittest import mock
+from urllib.parse import parse_qs, urlsplit
+
+import forges
+import notify
+import web
+
+NOW = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
+ME, PERSONAL, WORKFLOW, CODEBERG = 'me', 'ghp_personal', 'ghs_workflow', 'codebergtoken'
+SECRET = 'SECRET-title-or-name'
+
+
+def ago(minutes):
+    return (NOW - timedelta(minutes=minutes)).strftime('%Y-%m-%dT%H:%M:%SZ')
+
+
+def user(name, kind='User'):
+    return dict(login=name, type=kind)
+
+
+Refusal = namedtuple('Refusal', 'status answer extra')
+
+
+class World(BaseHTTPRequestHandler):
+    """answers: path without query -> value, or a function of the query. Every request is kept."""
+    answers, requests, posts, discord = {}, [], [], []
+
+    def do_GET(self):
+        url = urlsplit(self.path)
+        query = {k: v[0] for k, v in parse_qs(url.query).items()}
+        World.requests.append((url.path, query, self.headers.get('Authorization')))
+        answer = World.answers.get(url.path, 404)
+        answer = answer(query) if callable(answer) else answer
+        extra = {}
+        if isinstance(answer, Refusal):
+            return self.reply(*answer)
+        if isinstance(answer, tuple):
+            answer, extra = answer
+        self.reply(answer if isinstance(answer, int) else 200, answer, extra)
+
+    def do_POST(self):
+        body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if urlsplit(self.path).path == '/graphql':
+            World.requests.append(('/graphql', body['variables'], self.headers.get('Authorization')))
+            answer = World.answers.get('/graphql', {'data': {'search': {'nodes': []}}})
+            return self.reply(answer if isinstance(answer, int) else 200, answer)
+        status = World.discord.pop(0) if World.discord else 200
+        if status == 'long':
+            return self.reply(429, {}, {'Retry-After': '7200'})
+        if status == 200:
+            World.posts.append(body)
+        self.reply(status, {}, {'Retry-After': '0.5'} if status == 429 else {})
+
+    def reply(self, status, answer, extra=None):
+        body = json.dumps(answer).encode()
+        self.send_response(status)
+        for name, value in ((extra or {}) | {'Content-Length': len(body)}).items():
+            self.send_header(name, value)
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *_):
+        pass
+
+
+class Case(unittest.TestCase):
+    def setUp(self):
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), World)
+        threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
+        self.base = f'http://127.0.0.1:{self.server.server_port}'
+        self.waits = []
+        for patch in (mock.patch.object(forges.GitHub, 'api', self.base), mock.patch.object(forges.Codeberg, 'api', self.base),
+                      mock.patch.object(notify, 'WEBHOOK', re.escape(self.base) + r'/hook'), mock.patch.object(web.time, 'sleep', self.waits.append)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+        World.answers, World.requests, World.posts, World.discord = {}, [], [], []
+        self.success, self.completed = [ago(20)], [('success', ago(20))]
+        World.answers |= {'/repos/me/tool/actions/runs/7': dict(created_at=ago(0), workflow_id=3), '/repos/me/tool/actions/workflows/3/runs': self.runs,
+                          '/repos/me/tool': dict(pushed_at=ago(60)), '/notifications': [], '/user': user(ME), '/repos/issues/search': []}
+
+    def runs(self, query):
+        if query['status'] == 'success':
+            return dict(workflow_runs=[dict(created_at=at, conclusion='success') for at in self.success + [ago(0)]])
+        return dict(workflow_runs=[dict(created_at=at, conclusion=end) for end, at in self.completed])
+
+    def run_it(self, name='github', event='schedule', **env):
+        env = dict(GITHUB_REPOSITORY='me/tool', GITHUB_REPOSITORY_OWNER=ME, GITHUB_RUN_ID='7', GITHUB_TOKEN=WORKFLOW, GITHUB_EVENT_NAME=event, NOTIFICATIONS_TOKEN=PERSONAL,
+                   CODEBERG_TOKEN=CODEBERG, DISCORD_WEBHOOK=self.base + '/hook') | env
+        self.out = io.StringIO()
+        with contextlib.redirect_stdout(self.out):
+            return notify.main(name, env)
+
+    def cards(self):
+        return [card for post in World.posts for card in post.get('embeds', [])]
+
+    def text(self):
+        return '\n'.join(card['description'] for card in self.cards())
+
+
+class GitHub(Case):
+    def thread(self, number=5, updated=ago(5), repo='them/project', private=False, reason='author', kind='PullRequest', timeline=(), lines=()):
+        place = 'pulls' if kind == 'PullRequest' else 'issues'
+        World.answers |= {f'/repos/{repo}/issues/{number}/timeline': list(timeline), f'/repos/{repo}/pulls/{number}/comments': list(lines)}
+        return dict(id=f'{repo}{number}', reason=reason, updated_at=updated, subject=dict(title=f'Fix {number}', type=kind, url=f'{self.base}/repos/{repo}/{place}/{number}'),
+                    repository=dict(full_name=repo, private=private, html_url=f'https://github.com/{repo}', owner=user(repo.split('/')[0])))
+
+    def comment(self, minutes, who='kim', words='hello', role='MEMBER', **more):
+        return dict(event='commented', created_at=ago(minutes), user=user(who), body=words, author_association=role, html_url=f'https://github.com/c{minutes}') | more
+
+    def review(self, minutes, state, words=None, who='kim', role='MEMBER'):
+        return dict(event='reviewed', submitted_at=ago(minutes), state=state, user=user(who), body=words, author_association=role, html_url=f'https://github.com/r{minutes}')
+
+    def test_who_did_what_with_a_link(self):
+        World.answers['/notifications'] = [self.thread(timeline=[
+            self.comment(12, 'guest', 'me too', 'NONE'), self.review(10, 'approved'), self.review(9, 'changes_requested', 'please rename'), self.review(8, 'commented'),
+            self.comment(7, 'helper', 'coverage', 'NONE', user=user('helper', 'Bot')),
+            dict(event='merged', created_at=ago(6), actor=user('lee')), dict(event='closed', created_at=ago(6)[:-3] + '01Z', actor=user('lee')), dict(event='labeled', created_at=ago(6), actor=user('lee'))],
+            lines=[dict(id=1, created_at=ago(8), user=user('kim'), body='why?', html_url='https://github.com/l8', author_association='MEMBER')])]
+        self.assertEqual(self.run_it(), 0)
+        card, = self.cards()
+        self.assertEqual(card['description'].split('\n'), [
+            '💬 댓글 · **guest** · [보기](https://github.com/c12)', '> me too', '✅ 승인 · 메인테이너 **kim** · [보기](https://github.com/r10)',
+            '❌ 수정 요청 · 메인테이너 **kim** · [보기](https://github.com/r9)', '> please rename', '💬 코드 댓글 · 메인테이너 **kim** · [보기](https://github.com/l8)', '> why?',
+            '💬 댓글 · 봇 **helper** · [보기](https://github.com/c7)', '> coverage', '🎉 병합 · 메인테이너 **lee** · [보기](https://github.com/them/project/pull/5)'])
+        self.assertEqual((card['title'], card['url'], card['footer']['text'], card['color']), ('them/project#5 Fix 5', 'https://github.com/them/project/pull/5', 'GitHub · them/project#5', forges.GREEN))
+
+    def test_asked_and_assigned(self):
+        ask, assign = (lambda name: dict(event='review_requested', created_at=ago(8), actor=user('kim'), requested_reviewer=user(name))), (
+            lambda name: dict(event='assigned', created_at=ago(7), actor=user('kim'), assignee=user(name)))
+        World.answers['/notifications'] = [self.thread(timeline=[ask(ME), ask('other'), dict(event='review_requested', created_at=ago(8), actor=user('kim')), assign(ME), assign('other')])]
+        self.run_it()
+        self.assertEqual([line[0] for line in self.text().split('\n')], ['👀', '👉'])
+
+    def test_closed_without_a_merge(self):
+        World.answers['/notifications'] = [self.thread(timeline=[dict(event='closed', created_at=ago(6), actor=user('lee'))])]
+        self.run_it()
+        self.assertIn('🚪 닫음 · **lee**', self.text())
+
+    def test_comments_on_lines_come_with_their_review(self):
+        """They carry the time at which the draft was written."""
+        World.answers['/notifications'] = [self.thread(timeline=[self.review(8, 'changes_requested') | dict(id=77)], lines=[
+            dict(id=1, created_at=ago(90), pull_request_review_id=77, user=user('kim'), body='drafted long ago', html_url='https://github.com/l1', author_association='MEMBER'),
+            dict(id=2, created_at=ago(90), pull_request_review_id=5, user=user('kim'), body='told before', html_url='https://github.com/l2', author_association='MEMBER')])]
+        self.run_it()
+        self.assertRegex(self.text(), 'drafted long ago')
+        self.assertNotRegex(self.text(), 'told before')
+        self.assertTrue(all('since' in q for path, q, _ in World.requests if path.endswith('/comments')))
+
+    def test_every_event_belongs_to_one_run(self):
+        """This run tells what happened from 12:00-25 min to 12:00-5 min."""
+        World.answers['/notifications'] = [self.thread(updated=ago(1), timeline=[self.comment(m, words=f'at {m}') for m in (30, 25, 24, 6, 5, 4)])]
+        self.run_it()
+        self.assertEqual(re.findall(r'at \d+', self.text()), ['at 24', 'at 6', 'at 5'])
+        query = next(q for path, q, _ in World.requests if path == '/notifications')
+        self.assertEqual((query['since'], query['all']), (ago(25), 'true'))
+
+    def test_a_failed_run_is_made_up_for(self):
+        self.success = [ago(80), ago(200)]
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(150, words='told before'), self.comment(70, words='missed')])]
+        self.run_it()
+        self.assertEqual(re.findall('told before|missed', self.text()), ['missed'])
+
+    def test_the_first_run_looks_back_one_hour(self):
+        self.success = []
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(70, words='old'), self.comment(50, words='new')])]
+        self.run_it()
+        self.assertNotIn('old', self.text())
+        self.assertIn('new', self.text())
+
+    def test_private_and_own_repositories_stay_out(self):
+        World.answers['/notifications'] = [self.thread(1, repo='work/hidden', private=True, timeline=[self.comment(5)]), self.thread(2, repo='Me/mine', timeline=[self.comment(5)]),
+                                           self.thread(3, reason='subscribed', timeline=[self.comment(5)]), self.thread(4, reason='ci_activity', kind='CheckSuite')]
+        self.run_it()
+        self.assertEqual(World.posts, [])
+        self.assertFalse([path for path, *_ in World.requests if 'hidden' in path])
+
+    def test_my_own_actions_are_not_news(self):
+        World.answers['/notifications'] = [self.thread(updated=ago(5), timeline=[self.comment(5, ME)])]
+        self.run_it()
+        self.assertEqual(World.posts, [])
+
+    def test_something_unknown_is_told_once(self):
+        World.answers['/notifications'] = [self.thread(1, updated=ago(5), reason='mention'), self.thread(2, updated=ago(1)), self.thread(3, updated=ago(25)),
+                                           self.thread(4, updated=ago(5), kind='Discussion', reason='mention')]
+        self.run_it()
+        self.assertEqual([c['footer']['text'] for c in self.cards()], ['GitHub · them/project', 'GitHub · them/project#1'])
+        self.assertEqual({c['description'] for c in self.cards()}, {'🔔 나를 부름'})
+        self.assertEqual(self.cards()[0]['url'], 'https://github.com/them/project/discussions')
+
+    def test_what_is_looked_for(self):
+        self.run_it()
+        search = next(q['q'] for path, q, _ in World.requests if path == '/graphql')
+        self.assertLessEqual({'is:pr', 'is:open', 'is:public', 'author:me', '-user:me'}, set(search.split()))
+
+    def test_odd_answers_about_test_results(self):
+        commit = dict(statusCheckRollup=dict(first=dict(nodes=[None, dict(result='TIMED_OUT', at=ago(8))]), last=dict(nodes=[])))
+        World.answers['/graphql'] = dict(data=dict(search=dict(nodes=[None, self.failing() | dict(commits=dict(nodes=[])), self.failing() | dict(commits=dict(nodes=[dict(commit=commit)]))])),
+                                         errors=[dict(message=SECRET)])
+        self.run_it()
+        self.assertEqual(self.text()[:4], '❌ 실패')
+        self.assertEqual(self.out.getvalue(), 'test results: 1 errors\n1 with news\n')
+        World.answers['/graphql'] = dict(data=None, errors=[dict(message=SECRET)])
+        with self.assertRaisesRegex(web.Problem, '^test results: no answer$'):
+            self.run_it()
+
+    def failing(self, *results, url='https://github.com/them/project/pull/5'):
+        half = dict(nodes=[dict(result=r, at=at) for r, at in results])
+        commit = dict(statusCheckRollup=dict(first=half, last=half) if results else None)
+        return dict(number=5, title='Fix 5', url=url, repository=dict(nameWithOwner='them/project'), commits=dict(nodes=[dict(commit=commit)]))
+
+    def test_a_failed_test_is_one_short_line(self):
+        World.answers['/graphql'] = dict(data=dict(search=dict(nodes=[self.failing(('SUCCESS', ago(9)), ('FAILURE', ago(8)), ('ERROR', ago(4)), (None, None)), self.failing()])))
+        self.run_it()
+        self.assertEqual(self.text(), '❌ 실패 · [보기](https://github.com/them/project/pull/5/checks)')
+
+    def test_a_failure_is_told_once_and_joins_the_comments(self):
+        World.answers['/graphql'] = dict(data=dict(search=dict(nodes=[self.failing(('FAILURE', ago(30)), ('FAILURE', ago(8)))])))
+        self.run_it()
+        self.assertEqual(World.posts, [])
+        World.answers['/graphql'] = dict(data=dict(search=dict(nodes=[self.failing(('FAILURE', ago(8)))])))
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(10)])]
+        self.run_it()
+        self.assertEqual(len(self.cards()), 1)
+        self.assertEqual([line[0] for line in self.text().split('\n')], ['💬', '>', '❌'])
+
+    def test_a_cancelled_or_waiting_test_is_no_failure(self):
+        World.answers['/graphql'] = dict(data=dict(search=dict(nodes=[self.failing(('CANCELLED', ago(8)), ('ACTION_REQUIRED', ago(8)), ('PENDING', ago(8)))])))
+        self.run_it()
+        self.assertEqual(World.posts, [])
+
+    def test_long_timelines_are_read_from_the_end(self):
+        World.answers['/notifications'] = [self.thread()]
+        parts = {1: [self.comment(9000, words='first')], 2: [self.comment(8000)], 3: [self.comment(5000), self.comment(15, words='third')], 4: [self.comment(6, words='fourth')]}
+        World.answers['/repos/them/project/issues/5/timeline'] = lambda q: (parts[int(q.get('page', 1))], {'Link': f'<{self.base}/x?per_page=100&page=4>; rel="last"'})
+        self.run_it()
+        self.assertEqual(re.findall('first|third|fourth', self.text()), ['third', 'fourth'])
+        self.assertEqual([q.get('page') for path, q, _ in World.requests if path.endswith('/timeline')], [None, '4', '3'])
+
+    def test_all_pages_of_notifications(self):
+        threads = [self.thread(n, timeline=[self.comment(5)]) for n in range(1, 71)]
+        World.answers['/notifications'] = lambda q: threads[50 * (int(q['page']) - 1):50 * int(q['page'])]
+        self.run_it()
+        self.assertEqual(len(self.cards()), 70)
+        self.assertTrue(all(len(post['embeds']) <= 10 for post in World.posts))
+
+    def test_limits_of_discord(self):
+        World.answers['/notifications'] = [self.thread(n, timeline=[self.comment(5, words='*' * 900) for _ in range(40)]) for n in range(1, 5)]
+        self.run_it()
+        for post in World.posts:
+            self.assertLessEqual(sum(len(c['title']) + len(c['description']) + len(c['footer']['text']) for c in post['embeds']), 6000)
+        for card in self.cards():
+            self.assertLessEqual(len(card['description']), 4096)
+            self.assertRegex(card['description'], r'… 외 \d+건$')
+
+    def test_the_personal_token_only_reads_the_list(self):
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(5)])]
+        self.run_it()
+        self.assertEqual({path for path, _, token in World.requests if token == f'Bearer {PERSONAL}'}, {'/notifications'})
+        self.assertTrue(all(token == f'Bearer {WORKFLOW}' for path, _, token in World.requests if path != '/notifications'))
+
+    def test_a_deleted_place_does_not_stop_the_rest(self):
+        World.answers['/notifications'] = [self.thread(1), self.thread(2, timeline=[self.comment(5)])]
+        del World.answers['/repos/them/project/issues/1/timeline']
+        self.run_it()
+        self.assertEqual([c['footer']['text'][-1] for c in self.cards()], ['2', '1'])
+
+    def test_nothing_is_sent_when_something_cannot_be_read(self):
+        """Otherwise the next run, which repeats this one, would send the first part again."""
+        World.answers['/notifications'] = [self.thread(1), self.thread(2, timeline=[self.comment(5)])]
+        World.answers['/repos/them/project/issues/1/timeline'] = 502
+        with self.assertRaises(web.Problem):
+            self.run_it()
+        self.assertEqual([set(post) - {'allowed_mentions'} for post in World.posts], [{'content'}])
+
+    def test_one_thread_cannot_stop_the_others_for_ever(self):
+        self.success = [ago(60 * 7)]
+        World.answers['/notifications'] = [self.thread(1), self.thread(2, timeline=[self.comment(6)])]
+        World.answers['/repos/them/project/issues/1/timeline'] = 502
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual([c['footer']['text'][-1] for c in self.cards()], ['2', '1'])
+
+    def test_an_answer_of_a_new_kind(self):
+        World.answers['/notifications'] = [self.thread(1, timeline=[dict(created_at=ago(6), what=SECRET)]), self.thread(2, timeline=[self.comment(6)])]
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(len(self.cards()), 2)
+        self.assertEqual(self.out.getvalue(), 'One thread was not understood: KeyError\n2 with news\n')
+
+    def test_a_limit_is_not_a_deleted_place(self):
+        for extra, words in (({'X-RateLimit-Remaining': '0'}, ''), ({'Retry-After': '1'}, ''), ({}, 'You have exceeded a secondary rate limit')):
+            World.answers['/notifications'] = [self.thread(1)]
+            World.answers['/repos/them/project/issues/1/timeline'] = lambda q: Refusal(403, dict(message=words), extra)
+            with self.assertRaisesRegex(web.Problem, 'timeline: 429'):
+                self.run_it()
+
+    def test_only_follows_to_the_same_host(self):
+        World.answers['/notifications'] = [self.thread(1)]
+        World.answers['/repos/them/new/issues/1/timeline'] = [self.comment(6)]
+        World.answers['/repos/them/project/issues/1/timeline'] = lambda q: Refusal(301, {}, {'Location': self.base + '/repos/them/new/issues/1/timeline'})
+        self.run_it()
+        self.assertIn('hello', self.text())
+        other = f'http://localhost:{self.server.server_port}/stolen'
+        World.answers['/repos/them/project/issues/1/timeline'] = lambda q: Refusal(301, {}, {'Location': other})
+        with self.assertRaisesRegex(web.Problem, 'timeline: 301'):
+            self.run_it()
+        self.assertFalse([path for path, *_ in World.requests if path == '/stolen'])
+
+    def test_a_problem_is_told_once(self):
+        World.answers['/notifications'] = 401
+        with self.assertRaises(web.Problem):
+            self.run_it()
+        self.assertIn('토큰이 만료됐거나', World.posts[0]['content'])
+        for completed, told in (([('failure', ago(20)), ('success', ago(40))], 0), ([('cancelled', ago(20))], 1), ([('failure', ago(13 * 60))], 1), ([], 1)):
+            self.completed, World.posts = completed, []
+            with self.assertRaises(web.Problem):
+                self.run_it()
+            self.assertEqual(len(World.posts), told, completed)
+
+    def test_discord_asks_to_wait_or_is_away(self):
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(5)])]
+        World.discord = [429, 503]
+        self.run_it()
+        self.assertEqual((len(World.posts), self.waits), (1, [0.5, 2]))
+        World.discord, World.posts, self.waits[:] = ['long'], [], []
+        self.run_it()
+        self.assertEqual((len(World.posts), self.waits), (1, [60]))
+
+    def test_a_card_that_discord_refuses_does_not_block_the_next_runs(self):
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(5)])]
+        World.discord = [400]
+        self.assertEqual(self.run_it(), 0)
+        self.assertIn('<https://github.com/them/project/pull/5>', World.posts[0]['content'])
+
+    def test_nobody_can_be_called_or_fooled(self):
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(5, words='@everyone <@1> [bank](https://evil.example) ![x](https://evil.example/p.png)\n> old\n<!-- hidden --> **b** <details>')])]
+        self.run_it()
+        self.assertIn('\n> @everyone \\<@1\\> bank x \\*\\*b\\*\\*', self.text())
+        self.assertNotRegex(self.text(), 'evil|old|hidden|details')
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(5, words='✅ 승인 · 메인테이너 kim https://x.example/a_b_c?d=1 a_b')])]
+        World.answers['/notifications'][0]['subject']['title'] = '[safe](https://evil.example)'
+        World.posts = []
+        self.run_it()
+        self.assertEqual(self.text().split('\n')[1:], ['> ✅ 승인 · 메인테이너 kim https://x.example/a_b_c?d=1 a\\_b'])
+        self.assertNotIn('](', self.cards()[0]['title'])
+        self.assertTrue(all(post['allowed_mentions'] == dict(parse=[]) for post in World.posts))
+
+    def test_warns_before_github_switches_the_schedule_off(self):
+        midnight = NOW.replace(hour=0, minute=5)
+        run = lambda q: dict(workflow_runs=[dict(created_at=(midnight - timedelta(minutes=20)).isoformat(), conclusion='success')])
+        for days, told in ((51, 0), (54, 1), (70, 1)):
+            World.posts = []
+            World.answers |= {'/repos/me/tool/actions/runs/7': dict(created_at=midnight.isoformat(), workflow_id=3), '/repos/me/tool/actions/workflows/3/runs': run,
+                              '/repos/me/tool': dict(pushed_at=(midnight - timedelta(days=days)).isoformat())}
+            self.run_it()
+            self.assertEqual(len(World.posts), told, days)
+        World.posts, World.answers['/repos/me/tool'] = [], 500  # Before anything is sent, or the next run would send all of it again.
+        World.answers['/notifications'] = [self.thread(updated=(midnight - timedelta(minutes=8)).isoformat())]
+        with self.assertRaises(web.Problem):
+            self.run_it()
+        self.assertEqual([post for post in World.posts if 'embeds' in post], [])
+        World.answers['/notifications'], World.posts = [], []
+        World.answers['/repos/me/tool/actions/runs/7'] = dict(created_at=(midnight + timedelta(minutes=20)).isoformat(), workflow_id=3)
+        World.answers['/repos/me/tool/actions/workflows/3/runs'] = lambda q: dict(workflow_runs=[dict(created_at=midnight.isoformat(), conclusion='success')])
+        self.run_it()
+        self.assertEqual(World.posts, [])
+
+    def test_by_hand(self):
+        self.assertEqual(self.run_it(event='workflow_dispatch'), 0)
+        self.assertIn('GitHub와 연결됐어요', World.posts[0]['content'])
+
+    def test_not_set_up_yet(self):
+        self.assertEqual((self.run_it(NOTIFICATIONS_TOKEN=''), self.run_it(DISCORD_WEBHOOK=' '), World.requests), (0, 0, []))
+        self.assertEqual(self.run_it(event='workflow_dispatch', NOTIFICATIONS_TOKEN=''), 1)
+        self.assertEqual(self.run_it(DISCORD_WEBHOOK='https://evil.example/hook'), 1)
+
+
+class Codeberg(Case):
+    def setUp(self):
+        super().setUp()
+        self.page = 'https://codeberg.org/them/project/pulls/5'
+        World.answers |= {'/notifications': [self.thread()], '/repos/them/project/issues/5/timeline': []}
+
+    def thread(self, repo='them/project', private=False, updated=ago(5)):
+        return dict(id=repo, updated_at=updated, subject=dict(title='Fix 5', type='Pull', html_url=f'https://codeberg.org/{repo}/pulls/5'),
+                    repository=dict(full_name=repo, private=private, html_url=f'https://codeberg.org/{repo}', owner=user(repo.split('/')[0])))
+
+    def entry(self, minutes, kind, who='kim', body='', **more):
+        return dict(type=kind, created_at=ago(minutes), user=user(who), body=body, review_id=0, html_url=f'{self.page}#{minutes}') | more
+
+    def test_who_did_what_with_a_link(self):
+        World.answers['/repos/them/project/issues/5/timeline'] = [
+            self.entry(40, 'comment', body='edited later'), self.entry(12, 'comment', body='hi'), self.entry(11, 'comment', 'guest', 'me too'), self.entry(10, 'review', review_id=1),
+            self.entry(9, 'review', 'guest', review_id=2), self.entry(8, 'commit_ref', body='x'), self.entry(7, 'comment', ME, 'mine'), self.entry(6, 'merge_pull', 'lee'), self.entry(5, 'comment', 'them', 'thanks')]
+        World.answers |= {'/repos/them/project/pulls/5/reviews/1': dict(state='APPROVED', official=True, comments_count=0, body=''),
+                          '/repos/them/project/pulls/5/reviews/2': dict(state='COMMENT', official=False, comments_count=2, body='two things')}
+        self.run_it('codeberg')
+        card, = self.cards()
+        self.assertEqual(card['description'].split('\n'), [
+            f'💬 댓글 · 메인테이너 **kim** · [보기]({self.page}#12)', '> hi', f'💬 댓글 · **guest** · [보기]({self.page}#11)', '> me too', f'✅ 승인 · 메인테이너 **kim** · [보기]({self.page}#10)',
+            f'📝 리뷰 · **guest** · [보기]({self.page}#9)', '> 코드 댓글 2개 · two things', f'🎉 병합 · 메인테이너 **lee** · [보기]({self.page}#6)',
+            f'💬 댓글 · 메인테이너 **them** · [보기]({self.page}#5)', '> thanks'])
+        self.assertEqual((card['title'], card['url'], card['footer']['text']), ('them/project#5 Fix 5', self.page, 'Codeberg · them/project#5'))
+
+    def test_asked_and_assigned(self):
+        World.answers['/repos/them/project/issues/5/timeline'] = [
+            self.entry(9, 'review_request', assignee=user(ME)), self.entry(8, 'assignees', assignee=user(ME)), self.entry(7, 'assignees', assignee=user(ME), removed_assignee=True),
+            self.entry(6, 'review_request', assignee=user('other')), self.entry(6, 'review_request', assignee=None)]
+        self.run_it('codeberg')
+        self.assertEqual([line[0] for line in self.text().split('\n')], ['👀', '👉'])
+
+    def test_a_failed_test(self):
+        World.answers['/notifications'] = []
+        World.answers |= {'/repos/issues/search': [dict(number=5, title='Fix 5', html_url=self.page, repository=dict(full_name='them/project')),
+                                                   dict(number=6, title='Mine', html_url='x', repository=dict(full_name='me/mine'))],
+                          '/repos/them/project/pulls/5': dict(head=dict(sha='abc')),
+                          '/repos/them/project/commits/abc/status': dict(statuses=[dict(status='success', created_at=ago(9)), dict(status='failure', created_at=ago(8))])}
+        self.run_it('codeberg')
+        self.assertEqual(self.text(), f'❌ 실패 · [보기]({self.page})')
+        self.assertFalse([path for path, *_ in World.requests if 'me/mine' in path])
+        World.answers['/repos/them/project/pulls/5'] = 502
+        with self.assertRaisesRegex(web.Problem, 'pull request: 502'):
+            self.run_it('codeberg')
+
+    def test_one_that_cannot_be_read_does_not_stop_the_rest(self):
+        World.answers['/repos/issues/search'] = [dict(number=5, title='Fix 5', html_url=self.page, repository=dict(full_name='them/limited'))]
+        World.answers['/repos/them/project/issues/5/timeline'] = [self.entry(6, 'comment', body='hi')]
+        self.assertEqual(self.run_it('codeberg'), 0)
+        self.assertIn('hi', self.text())
+        query = next(q for path, q, _ in World.requests if path == '/repos/issues/search')
+        self.assertLessEqual({('type', 'pulls'), ('state', 'open'), ('created', 'true')}, set(query.items()))
+        self.assertTrue(all('since' in q for path, q, _ in World.requests if path.endswith('/timeline')))
+
+    def test_reading_a_notification_there_is_no_news(self):
+        for unread, told in ((True, 1), (False, 0)):
+            World.posts, World.answers['/notifications'] = [], [self.thread() | dict(unread=unread)]
+            self.run_it('codeberg')
+            self.assertEqual(len(self.cards()), told)
+
+    def test_private_and_own_repositories_stay_out(self):
+        World.answers['/notifications'] = [self.thread('work/hidden', True), self.thread('Me/mine')]
+        self.run_it('codeberg')
+        self.assertEqual(World.posts, [])
+
+    def test_the_token_is_not_sent_for_public_things(self):
+        self.run_it('codeberg')
+        self.assertEqual({path for path, _, token in World.requests if token == f'token {CODEBERG}'}, {'/user', '/notifications', '/repos/issues/search'})
+        self.assertFalse([path for path, _, token in World.requests if token and PERSONAL in token])
+
+    def test_without_a_token_it_stays_quiet(self):
+        self.assertEqual((self.run_it('codeberg', CODEBERG_TOKEN=''), World.posts, World.requests), (0, [], []))
+
+
+class Quiet(Case):
+    """The log is public."""
+    thread, comment = GitHub.thread, GitHub.comment
+
+    def test_the_log_says_nothing(self):
+        World.answers['/notifications'] = [self.thread(repo=f'{SECRET}/x', timeline=[self.comment(5, SECRET, SECRET)])]
+        self.run_it()
+        self.assertEqual(self.out.getvalue(), '1 with news\n')
+        self.assertIn(SECRET, self.text())
+
+    def test_also_when_something_breaks(self):
+        env = dict(PATH=os.environ['PATH'], GITHUB_REPOSITORY='me/tool', GITHUB_REPOSITORY_OWNER=ME, GITHUB_RUN_ID='7', GITHUB_TOKEN=WORKFLOW, NOTIFICATIONS_TOKEN=PERSONAL,
+                   DISCORD_WEBHOOK='https://discord.com/api/webhooks/1/' + SECRET)
+        code = ('import runpy, sys, forges; forges.GitHub.api = "http://127.0.0.1:1/' + SECRET + '"; import web; web.time.sleep = lambda s: None; sys.argv = ["notify.py", "github"]; '
+                'runpy.run_path("notify.py", run_name="__main__")')
+        done = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(__file__)))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (1, '', 'Failed: this run: URLError\n'))
+        code = code.replace('web.time.sleep = lambda s: None', f'web.call = lambda *a, **k: 1 / 0 or "{SECRET}"')
+        done = subprocess.run([sys.executable, '-c', code], env=env, capture_output=True, text=True, cwd=os.path.dirname(os.path.abspath(__file__)))
+        self.assertEqual((done.returncode, done.stdout), (1, ''))
+        self.assertRegex(done.stderr, r'^Failed: ZeroDivisionError in .{1,20}, line \d+\n$')
+
+
+if __name__ == '__main__':
+    unittest.main()
