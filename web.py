@@ -25,7 +25,7 @@ OPENER = request.build_opener(SameHost)
 
 
 def call(what, url, headers=None, body=None):
-    headers = {'User-Agent': 'github-to-discord', 'Content-Type': 'application/json'} | (headers or {})
+    headers = {'User-Agent': 'dev-news-to-discord', 'Content-Type': 'application/json'} | (headers or {})
     for attempt in range(4):
         wait = 2 ** attempt
         try:

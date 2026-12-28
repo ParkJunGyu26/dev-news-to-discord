@@ -1,10 +1,10 @@
 <div align="center">
 
-# github-to-discord
+# dev-news-to-discord
 
 **개발 소식을 메일함에서 꺼내, 디스코드의 관심사별 채널로**
 
-[![시험](https://github.com/ParkJunGyu26/github-to-discord/actions/workflows/test.yml/badge.svg)](https://github.com/ParkJunGyu26/github-to-discord/actions/workflows/test.yml)
+[![시험](https://github.com/ParkJunGyu26/dev-news-to-discord/actions/workflows/test.yml/badge.svg)](https://github.com/ParkJunGyu26/dev-news-to-discord/actions/workflows/test.yml)
 
 <img src="images/channels.svg" width="680" alt="메일함에 섞이던 세 가지 소식이 디스코드의 채널 셋으로 나뉜다. 오픈소스 기여는 이 저장소의 스크립트가, 내 프로젝트는 GitHub 웹훅이, 켜 둔 서비스는 Healthchecks.io가 보낸다.">
 
@@ -76,7 +76,7 @@
 이 저장소를 fork하고 Actions 탭에서 켠 다음, 아래 셋이면 된다.
 
 1. **디스코드 주소:** 채널의 톱니바퀴 → 연동 → 웹후크 → 새 웹후크 → URL 복사. `DISCORD_WEBHOOK`이라는 이름으로 넣는다.
-2. **GitHub 토큰:** [이 링크](https://github.com/settings/tokens/new?scopes=notifications&description=github-to-discord)에서 만든다. `notifications`만 선택돼 있다. `NOTIFICATIONS_TOKEN`이라는 이름으로 넣는다.
+2. **GitHub 토큰:** [이 링크](https://github.com/settings/tokens/new?scopes=notifications&description=dev-news-to-discord)에서 만든다. `notifications`만 선택돼 있다. `NOTIFICATIONS_TOKEN`이라는 이름으로 넣는다.
 3. **확인:** Actions → `GitHub 소식 보내기` → Run workflow. 디스코드에 "GitHub와 연결됐어요"가 오면 끝이다.
 
 넣는 곳은 Settings → Secrets and variables → Actions → New repository secret이다.
@@ -95,7 +95,7 @@
 
 GitHub의 예약 실행은 시각을 보장하지 않는다. 새 저장소에서는 몇 시간씩 늦거나 시작되지 않는다는 [신고](https://github.com/orgs/community/discussions/201738)도 있다. 그래서 구글이 대신 시작 버튼을 누르게 한다.
 
-1. **시작만 시키는 토큰:** [이 링크](https://github.com/settings/personal-access-tokens/new?name=github-to-discord-timer&expires_in=366&actions=write)를 연다. Only select repositories에서 **이 저장소 하나만** 고른다. 권한은 Actions(Read and write)만 있으면 된다.
+1. **시작만 시키는 토큰:** [이 링크](https://github.com/settings/personal-access-tokens/new?name=dev-news-to-discord-timer&expires_in=366&actions=write)를 연다. Only select repositories에서 **이 저장소 하나만** 고른다. 권한은 Actions(Read and write)만 있으면 된다.
 2. **스크립트:** [script.google.com](https://script.google.com)에서 새 프로젝트를 만들고 [`timer.gs`](timer.gs)를 붙여 넣는다. 저장소 이름은 자기 것으로 바꾼다.
 3. **토큰 넣기:** 왼쪽 톱니바퀴 → 스크립트 속성 추가. 이름은 `GITHUB_START_TOKEN`, 값은 1번의 토큰이다.
 4. **확인:** 편집기에서 `startNotifier`를 실행하고 "외부 서비스에 연결"을 허용한다. 저장소의 Actions에 새 실행이 보이면 된다.
