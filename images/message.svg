@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 330" role="img" aria-labelledby="t d">
+  <title id="t">디스코드에 오는 메시지의 예</title>
+  <desc id="d">octo-org/hello-world의 12번 PR에 메인테이너 octocat이 댓글을 쓰고 승인했다는 메시지. 줄마다 링크가 있다.</desc>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; font-size: 19px; fill: #DBDEE1 }
+    .bold { font-weight: 700; fill: #F2F3F5 }
+    .link { fill: #4CB1F5 }
+    .soft { fill: #A3A6AD; font-size: 16px }
+  </style>
+  <rect width="760" height="330" rx="22" fill="#2B2D31"/>
+  <rect x="26" y="28" width="52" height="52" rx="26" fill="#16263D"/>
+  <g transform="translate(26 28) scale(.0508)" fill="none" stroke-width="56">
+    <path d="M352 316V708" stroke="#F2F6FA"/><path d="M672 388C672 566 352 512 352 690" stroke="#3DD6C0"/>
+    <circle cx="352" cy="288" r="78" fill="#16263D" stroke="#F2F6FA"/><circle cx="352" cy="736" r="78" fill="#16263D" stroke="#F2F6FA"/><circle cx="672" cy="340" r="78" fill="#16263D" stroke="#3DD6C0"/>
+  </g>
+  <text class="bold" x="96" y="51">개발 소식</text>
+  <rect x="96" y="68" width="638" height="236" rx="8" fill="#232428"/>
+  <path d="M104 68H101a5 5 0 0 0-5 5V299a5 5 0 0 0 5 5H104Z" fill="#2DA44E"/>
+  <text class="link" x="124" y="107" font-weight="700">octo-org/hello-world#12 Fix the typo in the greeting</text>
+  <text x="124" y="148">💬 댓글 · 메인테이너 <tspan class="bold">octocat</tspan> · <tspan class="link">보기</tspan></text>
+  <rect x="124" y="163" width="4" height="28" rx="2" fill="#4E5058"/>
+  <text x="140" y="183">Thanks! One small thing: …</text>
+  <text x="124" y="225">✅ 승인 · 메인테이너 <tspan class="bold">octocat</tspan> · <tspan class="link">보기</tspan></text>
+  <text class="soft" x="124" y="274">GitHub · octo-org/hello-world#12</text>
+</svg>
