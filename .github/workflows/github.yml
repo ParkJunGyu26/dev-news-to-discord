@@ -3,6 +3,11 @@ on:
   schedule:
     - cron: '11,31,51 * * * *'
   workflow_dispatch:
+    inputs:
+      quiet:
+        description: 연결됐다는 메시지는 보내지 않기
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: read
@@ -17,6 +22,7 @@ jobs:
           persist-credentials: false
       - run: python3 notify.py github
         env:
+          QUIET: ${{ inputs.quiet }}
           GITHUB_TOKEN: ${{ github.token }}
           NOTIFICATIONS_TOKEN: ${{ secrets.NOTIFICATIONS_TOKEN }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}

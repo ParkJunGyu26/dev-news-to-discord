@@ -111,7 +111,8 @@ def send(webhook, **message):
 
 def main(name, env=os.environ):
     forge, needed = FORGES[name]
-    webhook, by_hand = env.get('DISCORD_WEBHOOK', '').strip().rstrip('/').removesuffix('/github'), env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch'
+    webhook = env.get('DISCORD_WEBHOOK', '').strip().rstrip('/').removesuffix('/github')
+    by_hand = env.get('GITHUB_EVENT_NAME') == 'workflow_dispatch' and env.get('QUIET') != 'true'
     if missing := [key for key in (needed, 'DISCORD_WEBHOOK') if not env.get(key, '').strip()]:
         print('Not set up yet, missing:', *missing)
         return int(by_hand)

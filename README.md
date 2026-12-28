@@ -31,6 +31,18 @@ GitHub · octo-org/hello-world#12
 4. **확인:** Actions → `GitHub 소식 보내기` → Run workflow. 디스코드에 "GitHub와 연결됐어요"가 오면 끝이다.
 5. **Codeberg(선택):** [설정 → 애플리케이션](https://codeberg.org/user/settings/applications)에서 토큰을 만든다. 범위는 공개(Public only), 권한은 `notification`, `user`, `issue`를 읽기로 한다. `CODEBERG_TOKEN`이라는 이름으로 넣고 `Codeberg 소식 보내기`를 실행한다.
 
+## 저절로 시작되지 않을 때
+
+GitHub의 예약 실행은 시각을 보장하지 않는다. 특히 새 저장소에서는 몇 시간씩 늦거나 아예 시작되지 않는다는 [신고](https://github.com/orgs/community/discussions/201738)가 있다. 그럴 때는 구글 Apps Script가 대신 시작 버튼을 누르게 한다. 무료이고, 켜 둘 컴퓨터가 필요 없다.
+
+1. **시작만 시키는 토큰:** [이 링크](https://github.com/settings/personal-access-tokens/new?name=github-to-discord-timer&expires_in=366&actions=write)를 연다. Repository access는 Only select repositories를 누르고 **이 저장소 하나만** 고른다. 권한은 Actions(읽기와 쓰기)만 있으면 된다.
+2. **스크립트:** [script.google.com](https://script.google.com)에서 새 프로젝트를 만들고 [`timer.gs`](timer.gs)의 내용을 붙여 넣는다. 저장소 이름은 자기 것으로 바꾼다.
+3. **토큰 넣기:** 왼쪽 톱니바퀴(프로젝트 설정) → 스크립트 속성 추가. 이름은 `GITHUB_START_TOKEN`, 값은 1번의 토큰이다. 코드 안에는 적지 않는다.
+4. **확인:** 편집기에서 `startNotifier`를 한 번 실행하고 권한을 허용한다. 저장소의 Actions에 새 실행 둘이 보이면 된다. 디스코드에는 새 소식이 있을 때만 온다.
+5. **반복:** 왼쪽 시계(트리거) → 트리거 추가 → `startNotifier`, 시간 기반, 분 단위 타이머, 15분마다.
+
+예약 실행이 나중에 함께 돌아도 같은 소식이 두 번 오지 않는다. 토큰이 만료되면 구글이 실패했다는 메일을 보낸다.
+
 ## 알아 둘 것
 
 - **늦을 수 있다.** 20분마다 확인하고, GitHub이 바쁘면 예약 실행이 더 늦어지거나 건너뛴다. 그래도 빠지지는 않는다. 다만 GitHub이 알림 자체를 5분 넘게 늦게 만들면 내용이 빠지고 🔔만 올 수 있다.

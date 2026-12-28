@@ -391,6 +391,14 @@ class GitHub(Case):
         self.assertEqual(self.run_it(event='workflow_dispatch'), 0)
         self.assertIn('GitHub와 연결됐어요', World.posts[0]['content'])
 
+    def test_a_timer_outside_starts_it_quietly(self):
+        World.posts = []
+        self.assertEqual(self.run_it(event='workflow_dispatch', QUIET='true'), 0)
+        self.assertEqual(World.posts, [])
+        self.assertEqual(self.run_it(event='workflow_dispatch', QUIET='true', NOTIFICATIONS_TOKEN=''), 0)
+        self.assertEqual(self.run_it(event='workflow_dispatch', QUIET='false'), 0)
+        self.assertEqual(len(World.posts), 1)
+
     def test_not_set_up_yet(self):
         self.assertEqual((self.run_it(NOTIFICATIONS_TOKEN=''), self.run_it(DISCORD_WEBHOOK=' '), World.requests), (0, 0, []))
         self.assertEqual(self.run_it(event='workflow_dispatch', NOTIFICATIONS_TOKEN=''), 1)
