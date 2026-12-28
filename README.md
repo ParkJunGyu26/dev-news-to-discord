@@ -2,17 +2,51 @@
 
 # github-to-discord
 
-**오픈소스에 올린 내 PR과 이슈의 소식을 디스코드에서 한 번에**
+**개발 소식을 메일함에서 꺼내, 디스코드의 관심사별 채널로**
 
 [![시험](https://github.com/ParkJunGyu26/github-to-discord/actions/workflows/test.yml/badge.svg)](https://github.com/ParkJunGyu26/github-to-discord/actions/workflows/test.yml)
 
-<img src="images/message.svg" width="620" alt="디스코드에 오는 메시지의 예: 메인테이너 octocat이 댓글을 쓰고 승인했다">
+<img src="images/channels.svg" width="680" alt="메일함에 섞이던 세 가지 소식이 디스코드의 채널 셋으로 나뉜다. 오픈소스 기여는 이 저장소의 스크립트가, 내 프로젝트는 GitHub 웹훅이, 켜 둔 서비스는 Healthchecks.io가 보낸다.">
 
 </div>
 
-GitHub와 Codeberg를 일일이 열거나 메일을 뒤지지 않아도 된다. **누가, 무엇을 했는지**와 **링크**만 온다. 무료이고, 켜 둘 컴퓨터도 필요 없다.
+개발 소식은 개인 메일과 섞이고, 서로 다른 일의 알림이 한 줄로 쌓인다. 그래서 **받는 곳은 디스코드 하나로 모으고, 채널은 관심사마다 나눈다.** 모두 무료이고, 켜 둘 컴퓨터도 필요 없다.
 
-## 어떻게 오나
+## 관심사마다 채널 하나
+
+| 관심사 | 보내는 방법 |
+|---|---|
+| **오픈소스 기여:** 다른 사람의 저장소에 올린 내 PR과 이슈 | 이 저장소의 스크립트. GitHub와 Codeberg를 함께 읽는다 |
+| **내 프로젝트:** PR과 코드 리뷰 | 내 저장소의 Settings → Webhooks |
+| **켜 둔 서비스:** 멈춤과 복구 | [Healthchecks.io](https://healthchecks.io)의 디스코드 연결 |
+
+웹훅은 저장소의 관리자만 걸 수 있다. 그래서 **다른 사람의 저장소 소식**에는 따로 스크립트가 필요하고, 이 저장소의 코드가 그 일을 한다.
+
+<details>
+<summary><b>새 관심사 더하기</b></summary>
+
+1. 디스코드에 채널을 만든다.
+2. 채널의 톱니바퀴 → 연동 → 웹후크 → 새 웹후크 → URL 복사.
+3. 보내는 쪽에 그 주소를 넣는다. 내 GitHub 저장소라면 Webhooks의 Payload URL에 주소를 넣고 **맨 뒤에 `/github`를 붙인다.** Content type은 `application/json`, 이벤트는 필요한 것만 고른다.
+
+</details>
+
+<details>
+<summary><b>메일 끄기</b></summary>
+
+디스코드로 오는 것을 확인한 뒤 [GitHub 알림 설정](https://github.com/settings/notifications)에서 Email만 끈다. **On GitHub은 켜 둔다.** 스크립트가 그 알림을 읽는다.
+
+</details>
+
+## 오픈소스 소식의 모양
+
+<div align="center">
+<img src="images/message.svg" width="620" alt="디스코드에 오는 메시지의 예: 메인테이너 octocat이 댓글을 쓰고 승인했다">
+</div>
+
+**누가, 무엇을 했는지**와 **링크**만 온다.
+
+### 어떻게 오나
 
 <div align="center">
 <img src="images/flow.svg" width="680" alt="구글 Apps Script가 15분마다 GitHub Actions를 시작한다. GitHub Actions는 내 PR과 이슈의 새 소식만 골라 디스코드로 보내고 Healthchecks.io에 신호를 남긴다. 신호가 끊기면 Healthchecks.io가 디스코드로 알린다.">
@@ -21,7 +55,7 @@ GitHub와 Codeberg를 일일이 열거나 메일을 뒤지지 않아도 된다. 
 - **따로 저장하는 것이 없다.** 마지막으로 성공한 실행부터 지금까지 일어난 일만 보낸다. 실패한 실행의 몫은 다음 실행이 맡는다.
 - **멈추면 티가 난다.** 소식이 없는 것인지 고장 난 것인지 헷갈리지 않게, 신호가 끊기면 따로 알린다.
 
-## 무엇이 오나
+### 무엇이 오나
 
 | 온다 | 표시 |
 |---|---|
@@ -34,7 +68,7 @@ GitHub와 Codeberg를 일일이 열거나 메일을 뒤지지 않아도 된다. 
 
 **오지 않는다:** 내가 한 일, 봇의 댓글과 리뷰, 내 저장소, 비공개 저장소, 구경만 하는(Watch) 저장소. Codeberg는 구경만 하는 저장소를 구별해 주지 않아서 그 소식도 온다.
 
-## 시작하기
+## 오픈소스 채널 시작하기
 
 > [!IMPORTANT]
 > 주소와 토큰은 비밀번호와 같다. **저장소의 Secrets에만** 넣고 코드, 이슈, 채팅에는 적지 않는다.
