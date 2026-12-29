@@ -160,7 +160,10 @@ def show(post, group):
 def gather(bot, past, mine, new):
     """A message for each pull request and issue, its news in the thread. Returns what the channel has to take, because a thread was deleted for example."""
     left = []
-    past = [p for p in past if not bot.first.get(p[0]['url'], {}).get('thread')]  # A thread has its history already, or it began without one.
+    there = [p for p in past if bot.first.get(p[0]['url'], {}).get('thread')]  # A thread has its history already, or it began without one.
+    for first, *_ in there:
+        bot.rename(first)
+    past = [p for p in past if p not in there]
     for first, news, now in past + [(c, None, None) for c in mine] + [(None, c, now) for c, now in new]:
         try:
             if first:

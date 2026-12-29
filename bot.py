@@ -9,6 +9,11 @@ PAGES = 10  # Of 100 messages each: how far back the message of a pull request o
 WEEK = 10080  # Minutes until Discord folds a quiet thread away. The next news brings it back.
 
 
+def short(card):
+    """Beside the channel Discord shows about 30 letters of a thread's name. The names of repositories are long and alike, so the number comes first."""
+    return ('#' + card['title'].split('#', 1)[1])[:90]
+
+
 class Bot:
     name, api = 'Discord bot', 'https://discord.com/api/v10'
 
@@ -69,6 +74,15 @@ class Bot:
         except Problem as problem:
             print('The state of a message was not changed:', problem.status)
 
+    def rename(self, card):
+        """A thread that is there gets the title of today."""
+        thread = self.first[card['url']]['thread']
+        if thread['name'] != short(card):
+            try:
+                self.ask(f'/channels/{thread["id"]}', dict(name=short(card)), 'PATCH')
+            except Problem as problem:
+                print('A thread was not renamed:', problem.status)
+
     def thread(self, card):
         """The number of the thread for this card, which is also the number of its message. Discord only tells those who are in a thread, so the owner is added to a new one."""
         message = self.open({k: v for k, v in card.items() if k not in ('description', 'color')})
@@ -77,7 +91,7 @@ class Bot:
                 raise Problem(self.name, 404)  # For the bot that is the same as deleted.
             return message['id']
         try:
-            self.ask(f'/channels/{self.channel}/messages/{message["id"]}/threads', dict(name=card['title'][:90], auto_archive_duration=WEEK))
+            self.ask(f'/channels/{self.channel}/messages/{message["id"]}/threads', dict(name=short(card), auto_archive_duration=WEEK))
         except Problem as problem:
             if problem.status != 400:
                 raise  # 400: it has had one before. Posting shows whether that is still there.

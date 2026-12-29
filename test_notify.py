@@ -105,6 +105,9 @@ class World(BaseHTTPRequestHandler):
             return {'/users/@me': (200, dict(id='robot')), '/guilds/9': (200, dict(owner_id='42'))}.get(path, (404, {}))
         if method == 'GET':
             return 200, [m for m in World.channel if int(m['id']) < int(query.get('before', 10 ** 9))][:min(int(query['limit']), 100)]
+        if method == 'PATCH' and not rest:
+            World.threads[place]['name'] = body['name']
+            return 200, {}
         if method == 'PATCH':
             if not message or message['author']['id'] != 'robot':
                 return 403 if message else 404, {}
@@ -527,7 +530,7 @@ class WithBot(Case):
         World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)])]
         self.run_it()
         thread, = World.threads.values()
-        self.assertEqual((thread['name'], thread['duration'], thread['members']), ('them/project#5 Fix 5', 10080, ['42']))
+        self.assertEqual((thread['name'], thread['duration'], thread['members']), ('#5 Fix 5', 10080, ['42']))
         self.assertEqual(self.told(), ['💬 댓글 · 메인테이너 **kim** · [보기](https://github.com/c9)\n> hello'])
         World.answers['/notifications'] = [self.thread(timeline=[self.review(8, 'approved'), dict(event='merged', created_at=ago(6), actor=user('lee'))])]
         self.run_it()
@@ -795,6 +798,18 @@ class WithBot(Case):
         World.answers['/notifications'] = [self.thread(timeline=[dict(event='merged', created_at=ago(9), actor=user('lee')), self.review(8, 'approved')])]
         self.run_it()
         self.assertEqual(self.looks()[0], '지금: 🎉 병합 (2026-12-28)')
+
+    def test_a_thread_gets_the_title_of_today(self):
+        self.past(self.PULL, ago(4000), self.comment(3000))
+        self.typed(self.PULL)
+        World.answers['/repos/them/project/issues/5']['title'] = 'A better title, C#'
+        for _ in range(2):
+            self.typed(self.PULL)
+            self.assertEqual([(t['name'], len(t['posts'])) for t in World.threads.values()], [('#5 A better title, C#', 1)])
+        thread, = World.threads
+        self.assertEqual(self.count('PATCH', f'/channels/{thread}'), 1)
+        World.answers['/repos/them/project/issues/5']['title'], World.trouble = 'Another', {f'PATCH /channels/{thread}': [403]}
+        self.assertEqual((self.typed(self.PULL), self.out.getvalue()), (0, 'A thread was not renamed: 403\n0 with news, 0 new messages\n'))
 
     def test_the_past_of_a_message_far_back(self):
         self.opened((self.PULL, 10, True))

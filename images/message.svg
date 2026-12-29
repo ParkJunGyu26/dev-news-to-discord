@@ -1,25 +1,40 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 330" role="img" aria-labelledby="t d">
-  <title id="t">디스코드에 오는 메시지의 예</title>
-  <desc id="d">octo-org/hello-world의 12번 PR에 메인테이너 octocat이 댓글을 쓰고 승인했다는 메시지. 줄마다 링크가 있다.</desc>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 500" role="img" aria-labelledby="t d">
+  <title id="t">디스코드에 보이는 모양</title>
+  <desc id="d">왼쪽 채널에는 내가 연 PR마다 메시지가 하나씩 있고 지금 상태가 적혀 있다. 12번은 병합됐고 15번은 답을 기다린다. 오른쪽은 12번의 스레드로 메인테이너 octocat의 댓글, 승인, 병합이 차례로 쌓여 있다. 아래에는 표시의 뜻이 있다. 새싹은 내가 엶, 말풍선은 댓글, 메모는 리뷰, 초록 체크는 승인, 빨간 엑스는 수정 요청이나 시험 실패, 폭죽은 병합, 문은 닫음, 화살표는 다시 엶, 눈은 리뷰 요청 받음, 손가락은 담당자로 지정됨, 종은 그 밖의 알림이다.</desc>
   <style>
-    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; font-size: 19px; fill: #DBDEE1 }
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; font-size: 18px; fill: #DBDEE1 }
     .bold { font-weight: 700; fill: #F2F3F5 }
     .link { fill: #4CB1F5 }
     .soft { fill: #A3A6AD; font-size: 16px }
+    .key { font-size: 16.5px }
   </style>
-  <rect width="760" height="330" rx="22" fill="#2B2D31"/>
-  <rect x="26" y="28" width="52" height="52" rx="26" fill="#16263D"/>
-  <g transform="translate(26 28) scale(.0508)" fill="none" stroke-width="56">
-    <path d="M352 316V708" stroke="#F2F6FA"/><path d="M672 388C672 566 352 512 352 690" stroke="#3DD6C0"/>
-    <circle cx="352" cy="288" r="78" fill="#16263D" stroke="#F2F6FA"/><circle cx="352" cy="736" r="78" fill="#16263D" stroke="#F2F6FA"/><circle cx="672" cy="340" r="78" fill="#16263D" stroke="#3DD6C0"/>
+  <rect width="900" height="500" rx="22" fill="#2B2D31"/>
+
+  <text class="bold" x="28" y="44"># opensource</text><text class="soft" x="424" y="44" text-anchor="end">PR마다 메시지 하나</text>
+  <rect x="28" y="62" width="396" height="124" rx="8" fill="#1F2023" stroke="#2DA44E" stroke-width="1.5"/>
+  <path d="M36 62H36a8 8 0 0 0-8 8V178a8 8 0 0 0 8 8Z" fill="#2DA44E"/>
+  <text class="link" x="52" y="97" font-weight="700">hello-world#12 Fix the typo</text>
+  <text x="52" y="130">🌱 내가 연 PR</text>
+  <text x="52" y="161">지금: 🎉 병합 (2026-12-29)</text>
+  <rect x="28" y="202" width="396" height="96" rx="8" fill="#232428"/>
+  <path d="M36 202H36a8 8 0 0 0-8 8V290a8 8 0 0 0 8 8Z" fill="#0969DA"/>
+  <text class="link" x="52" y="237" font-weight="700">hello-world#15 Add a search box</text>
+  <text x="52" y="271">🌱 내가 연 PR</text>
+
+  <path d="M426 124H458" stroke="#2DA44E" stroke-width="3" fill="none"/><path d="M456 116L468 124L456 132Z" fill="#2DA44E"/>
+
+  <text class="bold" x="474" y="44">#12 Fix the typo</text><text class="soft" x="872" y="44" text-anchor="end">소식은 스레드에</text>
+  <rect x="474" y="62" width="398" height="236" rx="8" fill="#1F2023" stroke="#2DA44E" stroke-width="1.5"/>
+  <text x="498" y="103">💬 댓글 · 메인테이너 <tspan class="bold">octocat</tspan> · <tspan class="link">보기</tspan></text>
+  <rect x="498" y="120" width="4" height="30" rx="2" fill="#4E5058"/>
+  <text x="514" y="141">Thanks! One small thing: …</text>
+  <text x="498" y="195">✅ 승인 · 메인테이너 <tspan class="bold">octocat</tspan> · <tspan class="link">보기</tspan></text>
+  <text x="498" y="249">🎉 병합 · 메인테이너 <tspan class="bold">octocat</tspan> · <tspan class="link">보기</tspan></text>
+
+  <rect x="28" y="326" width="844" height="146" rx="12" fill="#232428"/>
+  <g class="keys">
+    <text class="key" x="52" y="364">🌱 내가 엶</text><text class="key" x="262" y="364">💬 댓글</text><text class="key" x="452" y="364">📝 리뷰</text><text class="key" x="662" y="364">✅ 승인</text>
+    <text class="key" x="52" y="405">❌ 수정 요청, 시험 실패</text><text class="key" x="262" y="405">🎉 병합</text><text class="key" x="452" y="405">🚪 닫음</text><text class="key" x="662" y="405">🔁 다시 엶</text>
+    <text class="key" x="52" y="446">👀 리뷰 요청 받음</text><text class="key" x="262" y="446">👉 담당자로 지정됨</text><text class="key" x="452" y="446">🔔 그 밖의 알림</text>
   </g>
-  <text class="bold" x="96" y="51">개발 소식</text>
-  <rect x="96" y="68" width="638" height="236" rx="8" fill="#232428"/>
-  <path d="M104 68H101a5 5 0 0 0-5 5V299a5 5 0 0 0 5 5H104Z" fill="#2DA44E"/>
-  <text class="link" x="124" y="107" font-weight="700">octo-org/hello-world#12 Fix the typo in the greeting</text>
-  <text x="124" y="148">💬 댓글 · 메인테이너 <tspan class="bold">octocat</tspan> · <tspan class="link">보기</tspan></text>
-  <rect x="124" y="163" width="4" height="28" rx="2" fill="#4E5058"/>
-  <text x="140" y="183">Thanks! One small thing: …</text>
-  <text x="124" y="225">✅ 승인 · 메인테이너 <tspan class="bold">octocat</tspan> · <tspan class="link">보기</tspan></text>
-  <text class="soft" x="124" y="274">GitHub · octo-org/hello-world#12</text>
 </svg>

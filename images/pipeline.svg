@@ -1,0 +1,72 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 530" role="img" aria-labelledby="t d">
+  <title id="t">개발 소식이 디스코드로 오는 길</title>
+  <desc id="d">소식이 생기는 곳 셋에서 디스코드 채널 셋으로 간다. 첫째, 다른 사람의 저장소에 올린 내 PR과 이슈는 GitHub Actions가 15분마다 읽어 새 소식만 opensource 채널로 보낸다. PR마다 메시지 하나가 생기고 소식은 스레드에 쌓인다. 둘째, 켜 둔 서비스의 멈춤과 복구는 Healthchecks.io가 project-alert 채널로 알린다. GitHub Actions도 돌 때마다 Healthchecks.io에 신호를 보내므로 멈추면 알 수 있다. 셋째, 내 저장소의 PR과 코드 리뷰는 GitHub 웹훅이 project-dev 채널로 바로 보낸다.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#1B2E4A"/><stop offset="1" stop-color="#0D1828"/></linearGradient>
+    <marker id="teal" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#3DD6C0"/></marker>
+    <marker id="amber" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#FFB84D"/></marker>
+    <marker id="blue" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5" markerHeight="5" orient="auto"><path d="M0 0L10 5L0 10Z" fill="#7FB2FF"/></marker>
+  </defs>
+  <style>
+    text { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif; text-anchor: middle }
+    .head { fill: #A9BCD3; font-size: 18px; font-weight: 600 }
+    .name { fill: #F2F6FA; font-size: 21px; font-weight: 700 }
+    .what { fill: #B9C9DC; font-size: 17px }
+    .step { font-size: 16px; font-weight: 600 }
+    .box { fill: #16263D; stroke: #3A5376; stroke-width: 1.5 }
+    .line { fill: none; stroke-width: 3; stroke-dasharray: 9 7 }
+    @media (prefers-reduced-motion: no-preference) {
+      .line { animation: flow 1.6s linear infinite }
+      @keyframes flow { to { stroke-dashoffset: -32 } }
+    }
+  </style>
+  <rect width="900" height="530" rx="22" fill="url(#bg)"/>
+  <text class="head" x="139" y="44">소식이 생기는 곳</text>
+  <text class="head" x="450" y="44">보내는 방법</text>
+  <text class="head" x="761" y="44">디스코드</text>
+
+  <path class="line" stroke="#3DD6C0" d="M252 128H332" marker-end="url(#teal)"/>
+  <path class="line" stroke="#3DD6C0" d="M564 128H644" marker-end="url(#teal)"/>
+  <path class="line" stroke="#FFB84D" d="M450 192V250" marker-end="url(#amber)"/>
+  <path class="line" stroke="#FFB84D" d="M252 308H332" marker-end="url(#amber)"/>
+  <path class="line" stroke="#FFB84D" d="M564 308H644" marker-end="url(#amber)"/>
+  <path class="line" stroke="#7FB2FF" d="M252 448H332" marker-end="url(#blue)"/>
+  <path class="line" stroke="#7FB2FF" d="M564 448H644" marker-end="url(#blue)"/>
+  <text class="step" x="292" y="113" fill="#3DD6C0">읽기</text>
+  <text class="step" x="604" y="113" fill="#3DD6C0">새 소식</text>
+  <text class="step" x="528" y="227" fill="#FFB84D">돌았다는 신호</text>
+  <text class="step" x="292" y="293" fill="#FFB84D">신호</text>
+  <text class="step" x="604" y="293" fill="#FFB84D">끊기면</text>
+  <text class="step" x="604" y="433" fill="#7FB2FF">바로</text>
+
+  <rect class="box" x="28" y="66" width="222" height="124" rx="16"/>
+  <text class="name" x="139" y="104">남의 저장소의 내 PR</text>
+  <text class="what" x="139" y="135">댓글 · 승인 · 병합</text>
+  <text class="what" x="139" y="163">GitHub, Codeberg</text>
+  <rect x="339" y="66" width="222" height="124" rx="16" fill="#1C3A4B" stroke="#3DD6C0" stroke-width="2.5"/>
+  <text class="name" x="450" y="104">GitHub Actions</text>
+  <text class="what" x="450" y="135">15분마다 이 저장소의</text>
+  <text class="what" x="450" y="163">스크립트가 고른다</text>
+  <rect x="650" y="66" width="222" height="124" rx="16" fill="#1C3A4B" stroke="#3DD6C0" stroke-width="2.5"/>
+  <text class="name" x="761" y="104"># opensource</text>
+  <text class="what" x="761" y="135">PR마다 메시지 하나</text>
+  <text class="what" x="761" y="163">소식은 스레드에</text>
+
+  <rect class="box" x="28" y="258" width="222" height="100" rx="16"/>
+  <text class="name" x="139" y="301">켜 둔 서비스</text>
+  <text class="what" x="139" y="331">멈춤 · 복구</text>
+  <rect class="box" x="339" y="258" width="222" height="100" rx="16"/>
+  <text class="name" x="450" y="301">Healthchecks.io</text>
+  <text class="what" x="450" y="331">신호를 지켜본다</text>
+  <rect x="650" y="258" width="222" height="100" rx="16" fill="#3A2F24" stroke="#FFB84D" stroke-width="2"/>
+  <text class="name" x="761" y="315"># project-alert</text>
+
+  <rect class="box" x="28" y="398" width="222" height="100" rx="16"/>
+  <text class="name" x="139" y="441">내 저장소</text>
+  <text class="what" x="139" y="471">PR · 코드 리뷰</text>
+  <rect class="box" x="339" y="398" width="222" height="100" rx="16"/>
+  <text class="name" x="450" y="441">GitHub 웹훅</text>
+  <text class="what" x="450" y="471">저장소 설정에서 켠다</text>
+  <rect x="650" y="398" width="222" height="100" rx="16" fill="#1D3557" stroke="#7FB2FF" stroke-width="2"/>
+  <text class="name" x="761" y="455"># project-dev</text>
+</svg>
