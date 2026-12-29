@@ -18,6 +18,7 @@ from urllib.parse import parse_qs, urlsplit
 import bot
 import forges
 import notify
+import project
 import web
 
 NOW = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
@@ -890,7 +891,7 @@ class Project(Case):
 
     def setUp(self):
         super().setUp()
-        World.answers['/repos/me/home/actions/runs'] = dict(workflow_runs=[])
+        World.answers |= {'/repos/me/home/actions/runs': dict(workflow_runs=[]), '/repos/me/home': dict(default_branch='main')}
         self.runs_of_tests = World.answers['/repos/me/home/actions/runs']['workflow_runs']
 
     def run_it(self, event='workflow_run', **env):
@@ -919,7 +920,7 @@ class Project(Case):
                     author=dict(login=ME, __typename='User'), comments=dict(nodes=list(comments)), reviews=dict(nodes=list(reviews)), reviewThreads=dict(nodes=list(remarks))) | more
 
     def pulls(self, *pulls):
-        World.answers['/graphql'] = dict(data=dict(repository=dict(defaultBranchRef=dict(name='main'), pullRequests=dict(nodes=list(pulls)))))
+        World.answers['/graphql'] = dict(data=dict(repository=dict(pullRequests=dict(nodes=list(pulls)))))
 
     def tested(self, end='success', minutes=8, sha='head5', number=1, jobs=None, **more):
         """A run of the tests in GitHub Actions. jobs: (name, end, minutes)."""
@@ -1054,10 +1055,14 @@ class Project(Case):
         self.completed = [('success', ago(20))]
         for kind, reason in ('FORBIDDEN', '토큰이 만료됐거나'), ('NOT_FOUND', '토큰이 만료됐거나'), ('OTHER', '다음 실행이 다시'):
             World.posts = []
-            World.answers['/graphql'] = dict(data=dict(repository=None), errors=[dict(type=kind, message=SECRET)])
-            with self.assertRaisesRegex(web.Problem, '^my project: (403|no answer)$'):
+            World.answers['/graphql'] = dict(data=dict(repository=None), errors=[dict(type=kind, message=SECRET, path=['repository', 'pullRequests', 'nodes', 0, 'comments'])])
+            with self.assertRaisesRegex(web.Problem, '^my project repository.pullRequests.nodes.comments: (403|no answer)$'):
                 self.run_it()
             self.assertIn(reason, World.posts[0]['content'])
+
+    def test_it_does_not_ask_for_more_than_the_token_may(self):
+        """The token reads pull requests and runs. A branch or a commit would also need the code, checks cannot be allowed at all."""
+        self.assertNotRegex(project.QUERY, r'(?i)ref\b|ref\{|commit|statusCheck|checkSuite|object\(')
 
     def test_only_its_own_token(self):
         self.pulls(self.pull())

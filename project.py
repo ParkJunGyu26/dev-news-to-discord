@@ -14,7 +14,7 @@ RISKS = {'High': ('🔴 위험 높음', RED), 'Medium': ('🟡 위험 중간', Y
 SERIOUS, FOUND = ('🚨 심각한 지적', RED), ('⚠️ 지적', YELLOW)
 BROKEN, FINE = ('failure', 'timed_out', 'startup_failure'), ('success', 'skipped', 'neutral')
 PERSON = 'author{login __typename}'
-QUERY = '''query($owner:String!,$name:String!){repository(owner:$owner,name:$name){defaultBranchRef{name} pullRequests(first:20,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
+QUERY = '''query($owner:String!,$name:String!){repository(owner:$owner,name:$name){pullRequests(first:20,orderBy:{field:UPDATED_AT,direction:DESC}){nodes{
 number title url state createdAt updatedAt mergedAt closedAt headRefOid ''' + PERSON + '''
 comments(last:50){nodes{''' + PERSON + ''' body createdAt url}}
 reviews(last:50){nodes{''' + PERSON + ''' state body submittedAt url}}
@@ -33,17 +33,14 @@ class Project(GitHub):
         self.me, self.public, self.repo = env['GITHUB_REPOSITORY_OWNER'], env['PROJECT_TOKEN'].strip(), env['PROJECT_REPOSITORY'].strip()
 
     @cached_property
-    def found(self):
+    def pulls(self):
+        """The 20 that changed last, newest first."""
         owner, _, name = self.repo.partition('/')
         answer, _ = self.get('my project', '/graphql', body=dict(query=QUERY, variables=dict(owner=owner, name=name)))
         if errors := answer.get('errors'):  # A part that is missing would look like "nothing found".
-            raise Problem('my project', 403 if any(e.get('type') in ('FORBIDDEN', 'NOT_FOUND') for e in errors) else 'no answer')
-        return answer['data']['repository']
-
-    @property
-    def pulls(self):
-        """The 20 that changed last, newest first."""
-        return self.found['pullRequests']['nodes']
+            where = '.'.join(part for part in errors[0].get('path') or [] if isinstance(part, str))  # Only names out of QUERY, so the log may show them.
+            raise Problem(f'my project {where}'.strip(), 403 if any(e.get('type') in ('FORBIDDEN', 'NOT_FOUND') for e in errors) else 'no answer')
+        return answer['data']['repository']['pullRequests']['nodes']
 
     @cached_property
     def runs(self):
@@ -122,7 +119,8 @@ class Project(GitHub):
 
     def failures(self):
         """Of the main branch, which has no pull request to show it. Those of pull requests are in events()."""
-        main = (self.found['defaultBranchRef'] or {}).get('name')
-        for run in [run for run in self.runs if run['head_branch'] == main and run['conclusion'] in BROKEN][:1]:
+        broken = [run for run in self.runs if run['conclusion'] in BROKEN]
+        main = broken and self.get('my project', f'/repos/{self.repo}')[0]['default_branch']  # GraphQL tells it only to a token that may read the code.
+        for run in [run for run in broken if run['head_branch'] == main][:1]:
             failed = self.failed(run)
             yield Thread(main, None, run['display_title'], run['html_url'], failed.at, ''), failed
