@@ -65,8 +65,8 @@ class Bot:
         """Writes into the message how things stand. An edit tells nobody. The news is out already, so a failure only leaves the old state."""
         message = self.first[url]
         shown = message['embeds'][0]
-        if f'지금: {MERGED[0]}' in (shown.get('description') or ''):
-            return  # Nothing comes after a merge, also not a late approval.
+        if f'지금: {MERGED[0]}' in (shown.get('description') or '') or f'지금: {now}' in (shown.get('description') or '').split('\n'):
+            return  # It says so already, or it is merged: nothing comes after that, also not a late approval.
         lines = [line for line in (shown.get('description') or '').split('\n') if line and not line.startswith('지금: ')]
         card = {k: v for k, v in shown.items() if k in ('title', 'url')} | dict(description='\n'.join([*lines, f'지금: {now}']), color=color, footer=dict(text=shown['footer']['text']))
         try:

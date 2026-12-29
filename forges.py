@@ -5,9 +5,10 @@ import re
 
 from web import GONE, Problem, call
 
-Thread = namedtuple('Thread', 'repo number title url updated reason')  # number: only of issues and pull requests; reason None: only worth a card if something is found
+Thread = namedtuple('Thread', 'repo number title url updated reason now', defaults=[None])  # number: only of issues and pull requests; reason None: only worth a card if something is found; now: how things stand, if the place says it itself
 Event = namedtuple('Event', 'at who role what words link color')
 GREEN, RED, BLUE = 0x2DA44E, 0xCF222E, 0x0969DA
+KOREA = timezone(timedelta(hours=9))
 MAINTAINER, BOT = '메인테이너', '봇'
 COMMENT, LINES, REVIEW, APPROVED, CHANGES = ('💬 댓글', BLUE), ('💬 코드 댓글', BLUE), ('📝 리뷰', BLUE), ('✅ 승인', GREEN), ('❌ 수정 요청', RED)
 MERGED, CLOSED, REOPENED, ASK_ME, ASSIGN_ME, FAILED = ('🎉 병합', GREEN), ('🚪 닫음', RED), ('🔁 다시 엶', BLUE), ('👀 나에게 리뷰 요청', BLUE), ('👉 나를 담당자로 지정', BLUE), ('❌ 실패', RED)

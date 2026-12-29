@@ -1,0 +1,36 @@
+name: 내 프로젝트 소식 보내기
+on:
+  workflow_run:  # 15분마다 도는 것을 따라 돌아서, 타이머를 고치지 않아도 된다.
+    workflows: [GitHub 소식 보내기]
+    types: [completed]
+  workflow_dispatch:
+    inputs:
+      quiet:
+        description: 연결됐다는 메시지는 보내지 않기
+        type: boolean
+        default: false
+      existing:
+        description: 지금 열려 있는 PR의 메시지도 만들기 (디스코드 봇이 있을 때만)
+        type: boolean
+        default: false
+permissions:
+  actions: read
+  contents: read
+concurrency: project
+jobs:
+  notify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - run: python3 notify.py project
+        env:
+          QUIET: ${{ inputs.quiet }}
+          EXISTING: ${{ inputs.existing }}
+          GITHUB_TOKEN: ${{ github.token }}
+          PROJECT_TOKEN: ${{ secrets.PROJECT_TOKEN }}
+          PROJECT_REPOSITORY: ${{ secrets.PROJECT_REPOSITORY }}
+          DISCORD_WEBHOOK: ${{ secrets.PROJECT_WEBHOOK }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}

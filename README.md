@@ -92,6 +92,20 @@ GitHub의 예약 실행은 시각을 보장하지 않는다. 새 저장소에서
 </details>
 
 <details>
+<summary><b>내 프로젝트의 봇</b>: 비공개 저장소도 PR마다 메시지 하나로 모으기</summary>
+
+GitHub 웹훅은 리뷰 봇의 HTML을 그대로 보낸다. 대신 디스코드 봇이 [CodeAnt](https://www.codeant.ai)의 위험도와 지적, 실패한 시험만 골라 보낸다. 시험 통과와 내가 한 병합은 알리지 않고 첫 메시지의 `지금:`만 고친다.
+
+1. **토큰:** [이 화면](https://github.com/settings/personal-access-tokens/new)에서 Only select repositories로 **그 저장소 하나만** 고른다. 권한은 Pull requests와 Actions를 Read-only로 더한다.
+2. **Secrets:** `PROJECT_TOKEN`에 토큰, `PROJECT_REPOSITORY`에 `이름/저장소`, `PROJECT_WEBHOOK`에 그 채널의 웹훅 주소를 넣는다. 디스코드 봇도 그 채널에 더한다.
+3. **확인:** Actions → `내 프로젝트 소식 보내기` → Run workflow.
+4. 새 메시지가 오면 그 저장소의 Settings → Webhooks에서 예전 것을 끈다.
+
+그다음부터는 `GitHub 소식 보내기`를 따라 저절로 돈다. 최근에 바뀐 PR 20개까지 보고, main 브랜치에서 실패한 시험은 채널에 바로 보낸다.
+
+</details>
+
+<details>
 <summary><b>메일 끄기</b></summary>
 
 디스코드로 오는 것을 확인한 뒤 [GitHub 알림 설정](https://github.com/settings/notifications)에서 Email만 끈다. **On GitHub은 켜 둔다.** 스크립트가 그 알림을 읽는다.
@@ -144,6 +158,7 @@ Python 3.12의 표준 기능만 쓴다. 설치할 것이 없다.
 | [`notify.py`](notify.py) | 새 소식을 골라 디스코드로 보낸다 |
 | [`bot.py`](bot.py) | PR과 이슈마다 메시지 하나와 스레드를 만든다. 봇이 있을 때만 쓴다 |
 | [`forges.py`](forges.py) | GitHub와 Codeberg를 읽는다. 다른 곳을 더하려면 `threads`, `events`, `opened`, `chosen`, `failures`를 만든다 |
+| [`project.py`](project.py) | 내 저장소 하나의 PR에서 CodeAnt의 지적과 실패한 시험을 고른다 |
 | [`web.py`](web.py) | 인터넷 요청 |
 | [`timer.gs`](timer.gs) | 15분마다 시작시킨다 |
 

@@ -881,6 +881,201 @@ class WithBot(Case):
         self.assertIn(SECRET, json.dumps(World.channel))
 
 
+class Project(Case):
+    """One repository of my own. The texts of the robot look like the real ones: HTML, a table, buttons and hidden notes."""
+    first, count = WithBot.first, WithBot.count
+    PULL, TOKEN = 'https://github.com/me/home/pull/5', 'github_pat_project'
+    LOGO = '## <a href="https://codeant.ai/" title="CodeAnt AI"><img src="https://x.example/a.svg" width="28" style="vertical-align:middle" alt="CodeAnt" /></a>&nbsp; '
+    BUTTONS = '\n<details>\n<summary><b>Rule source 📖 </b></summary>\n\nrules.json line 9\n</details>\n\n[![Fix in Cursor](https://x.example/c.svg)](https://x.example/fix?a=1)\n<a href=\'https://x.example/like\'>👍</a>'
+
+    def setUp(self):
+        super().setUp()
+        World.answers['/repos/me/home/actions/runs'] = dict(workflow_runs=[])
+        self.runs_of_tests = World.answers['/repos/me/home/actions/runs']['workflow_runs']
+
+    def run_it(self, event='workflow_run', **env):
+        return super().run_it('project', event, **dict(DISCORD_BOT_TOKEN=BOT, PROJECT_TOKEN=self.TOKEN, PROJECT_REPOSITORY='me/home') | env)
+
+    def told(self):
+        return WithBot.told(self, self.PULL)
+
+    def looks(self):
+        return WithBot.looks(self, self.PULL)
+
+    def robot(self, body, minutes, **more):
+        return dict(author=dict(login='codeant-ai', __typename='Bot'), body=body, createdAt=ago(minutes), url=f'https://github.com/c{minutes}') | more
+
+    def status(self, minutes, done=True):
+        return self.robot(self.LOGO + f'CodeAnt Review Status\n\n**{"✅&nbsp; Review completed" if done else "🔄&nbsp; Review in progress"}**\n\n| Status | Commit |\n| --- | --- |\n| x | `2eb6d02` |\n\n<!-- codeant:[{{"ru', minutes)
+
+    def risk(self, level, minutes, why='The PR should wait because it opens a port.'):
+        return self.robot(self.LOGO + f'CodeAnt PR Risk\n\n**🔴&nbsp; {level} Risk**\n\n- {why}\n- Another reason.\n\n**Assessed commit:** `2eb6d02`', minutes)
+
+    def remark(self, minutes, words='Close the port.', level='**Severity Level:** Critical 🚨 · 🏷️ `Security`', solved=False, before='', **more):
+        return dict(isResolved=solved, path='deploy/some_where/home.py', line=72, originalLine=70, comments=dict(nodes=[self.robot(f'{before}**Suggestion:** {words}\n\n{level}{self.BUTTONS}', minutes)])) | more
+
+    def pull(self, number=5, comments=(), remarks=(), reviews=(), **more):
+        return dict(number=number, title=f'Fix {number}', url=f'https://github.com/me/home/pull/{number}', state='OPEN', createdAt=ago(900), updatedAt=ago(6), mergedAt=None, closedAt=None, headRefOid=f'head{number}',
+                    author=dict(login=ME, __typename='User'), comments=dict(nodes=list(comments)), reviews=dict(nodes=list(reviews)), reviewThreads=dict(nodes=list(remarks))) | more
+
+    def pulls(self, *pulls):
+        World.answers['/graphql'] = dict(data=dict(repository=dict(defaultBranchRef=dict(name='main'), pullRequests=dict(nodes=list(pulls)))))
+
+    def tested(self, end='success', minutes=8, sha='head5', number=1, jobs=None, **more):
+        """A run of the tests in GitHub Actions. jobs: (name, end, minutes)."""
+        self.runs_of_tests.append(dict(id=number, name='Tests', workflow_id=1, event='push', head_sha=sha, head_branch='fix', status='completed' if end else 'in_progress', conclusion=end, updated_at=ago(minutes),
+                                       display_title='Merge the fix', html_url=f'https://github.com/run{number}') | more)
+        World.answers[f'/repos/me/home/actions/runs/{number}/jobs'] = dict(jobs=[dict(name=n, conclusion=e, completed_at=ago(m)) for n, e, m in jobs or [('build', 'success', 9), ('test', end, minutes)]])
+
+    def test_only_what_matters_of_the_robot(self):
+        self.pulls(self.pull(comments=[self.status(12), self.risk('High', 7), self.robot(self.LOGO + 'CodeAnt Nitpicks\n<details><summary>1 code suggestion</summary>x</details>', 8)],
+                             remarks=[self.remark(9), self.remark(8, 'Rename it.', '**Assessment:** 🟠 `Major` · 🔁 `Occurrence: Sometimes`', before='**Custom agent:** Design\n\n', line=None)]))
+        self.tested()
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual(self.told(), ['🚨 심각한 지적 (home.py 72행) · [보기](https://github.com/c9)\n> Close the port.\n⚠️ 지적 (home.py 70행) · [보기](https://github.com/c8)\n> Rename it.\n'
+                                       '🔴 위험 높음 (CodeAnt) · [보기](https://github.com/c7)\n> The PR should wait because it opens a port.'])
+        self.assertEqual(self.looks(), ('지금: 🔴 위험 높음 · 지적 2개 · 시험 통과', forges.RED))
+        self.assertEqual((self.first()[0]['embeds'][0]['title'], [t['name'] for t in World.threads.values()], World.posts), ('#5 Fix 5', ['#5 Fix 5'], []))
+
+    def test_how_things_stand(self):
+        cases = [(dict(), (), None), (dict(comments=[self.status(8, False)]), [None], '🔍 리뷰 중 · 시험 중'), (dict(comments=[self.status(8)]), ['success', 'skipped'], '🔍 리뷰 끝 · 시험 통과'),
+                 (dict(comments=[self.risk('High', 50), self.risk('Low', 40)]), ['success', None], '🟢 위험 낮음 · 시험 중'), (dict(comments=[self.risk('Medium', 50)]), ['cancelled'], '🟡 위험 중간'),
+                 (dict(remarks=[self.remark(50), self.remark(50, solved=True)]), ['failure', None], '지적 1개 · 시험 실패'), (dict(), ['success'], '시험 통과'),
+                 (dict(state='MERGED', mergedAt=ago(6), closedAt=ago(6), comments=[self.risk('High', 50)], remarks=[self.remark(50)]), ['success'], '🎉 병합 (2026-12-28) · 남은 지적 1개'),
+                 (dict(state='CLOSED', closedAt=ago(6)), (), '🚪 닫음 (2026-12-28)')]
+        for more, ends, now in cases:
+            with self.subTest(now):
+                World.channel, World.threads = [], {}
+                self.runs_of_tests.clear()
+                for number, end in enumerate(ends, 1):
+                    self.tested(end, 50, number=number, workflow_id=number)
+                self.pulls(self.pull(createdAt=ago(10), **more))
+                self.run_it()
+                self.assertEqual(self.looks()[0], '🌱 내가 연 PR' + (f'\n지금: {now}' if now else ''))
+
+    def test_my_merge_is_no_news_but_the_message_shows_it(self):
+        self.pulls(self.pull(createdAt=ago(10), comments=[self.risk('Low', 9)]))
+        self.run_it()
+        self.pulls(self.pull(createdAt=ago(10), state='MERGED', mergedAt=ago(6)))
+        for _ in range(2):  # The second time nothing is different, so nothing is edited.
+            self.run_it()
+            self.assertEqual((self.looks(), len(self.told()), self.out.getvalue()), (('🌱 내가 연 PR\n지금: 🎉 병합 (2026-12-28)', forges.GREEN), 1, '0 with news, 0 new messages\n'))
+        self.assertEqual(self.count('PATCH', '/channels/1/messages/.*'), 2)
+
+    def test_a_state_alone_makes_no_message(self):
+        self.pulls(self.pull(state='MERGED', mergedAt=ago(6)))
+        self.run_it()
+        self.assertEqual((self.first(), World.posts), ([], []))
+
+    def test_passed_tests_are_quiet_but_shown(self):
+        """They do not change the time of the pull request."""
+        self.pulls(self.pull(createdAt=ago(10), updatedAt=ago(10)))
+        self.tested(None, 9)
+        self.run_it()
+        self.assertEqual(self.looks()[0], '🌱 내가 연 PR\n지금: 시험 중')
+        self.runs_of_tests.clear()
+        self.pulls(self.pull(createdAt=ago(30), updatedAt=ago(30)))
+        self.tested('success', 7)
+        self.run_it()
+        self.assertEqual((self.looks()[0], World.threads), ('🌱 내가 연 PR\n지금: 시험 통과', {}))
+
+    def test_a_failure_is_told_once_when_its_last_job_ended(self):
+        """A job can fail long before the others end, and the time of the run can change long after."""
+        self.pulls(self.pull())
+        self.tested('failure', 1, jobs=[('lint', 'success', 50), ('board', 'failure', 40), ('late', 'success', 8), ('skipped', 'skipped', 45)])
+        World.answers['/repos/me/home/actions/runs/1/jobs']['jobs'].append(dict(name='never', conclusion=None, completed_at=None))
+        self.run_it()
+        self.assertEqual((self.told(), self.looks()), (['❌ 실패 (board) · [보기](https://github.com/run1)'], ('지금: 시험 실패', forges.RED)))
+        World.answers['/repos/me/home/actions/runs/1/jobs']['jobs'][2]['completed_at'] = ago(30)  # Now it belongs to an earlier run.
+        self.run_it()
+        self.assertEqual(len(self.told()), 1)
+
+    def test_only_the_newest_try_counts(self):
+        self.pulls(self.pull(createdAt=ago(10)))
+        self.tested('success', 7, number=2)
+        self.tested('failure', 8, number=1)
+        self.tested('failure', 8, number=3, event='dynamic', workflow_id=9)
+        self.tested('failure', 8, number=4, sha='older')
+        self.run_it()
+        self.assertEqual((self.looks()[0], World.threads), ('🌱 내가 연 PR\n지금: 시험 통과', {}))
+
+    def test_a_solved_remark_shows_without_a_new_time(self):
+        self.pulls(self.pull(createdAt=ago(10), remarks=[self.remark(9)]))
+        for _ in range(2):  # The second time nothing is different, so nothing is edited.
+            self.run_it()
+            self.assertEqual((self.looks()[0], self.count('PATCH', '/channels/1/messages/.*')), ('🌱 내가 연 PR\n지금: 지적 1개', 1))
+        self.pulls(self.pull(updatedAt=ago(900), remarks=[self.remark(800, solved=True)], comments=[self.status(800)]))
+        self.run_it()
+        self.assertEqual((self.looks()[0], self.out.getvalue()), ('🌱 내가 연 PR\n지금: 🔍 리뷰 끝', '0 with news, 0 new messages\n'))
+
+    def test_a_quiet_day_asks_little(self):
+        self.pulls(self.pull(state='MERGED', mergedAt=ago(800), updatedAt=ago(800)))
+        self.tested('failure', 700)
+        self.run_it()
+        self.assertEqual((World.asked, [path for path, *_ in World.requests if path.endswith('/jobs')]), ([], []))
+        self.pulls(self.pull())
+        self.run_it()
+        self.assertFalse([path for path, *_ in World.requests if path.endswith('/jobs')])
+
+    def test_without_a_bot(self):
+        self.pulls(self.pull(comments=[self.risk('Low', 8)]), self.pull(6, state='MERGED', mergedAt=ago(6)))
+        self.run_it(DISCORD_BOT_TOKEN='')
+        self.assertEqual([(c['title'], c['color']) for c in self.cards()], [('#5 Fix 5', forges.GREEN)])
+
+    def test_a_failure_of_the_main_branch(self):
+        """No pull request shows it."""
+        self.pulls()
+        self.tested('failure', 8, sha='m2', number=2, head_branch='main')
+        self.tested('failure', 9, sha='m1', number=1, head_branch='main')
+        self.runs_of_tests.insert(0, self.runs_of_tests[0] | dict(id=3, head_sha='try', head_branch='without-a-pull-request'))
+        self.run_it()
+        card, = self.cards()
+        self.assertEqual((card['title'], card['url'], card['description'], card['footer']['text']), ('main Merge the fix', 'https://github.com/run2', '❌ 실패 (test) · [보기](https://github.com/run2)', 'GitHub · main'))
+        self.assertFalse([path for path, *_ in World.requests if path.endswith('/runs/1/jobs')])
+
+    def test_other_people_and_other_robots(self):
+        person, robot = dict(login='kim', __typename='User'), dict(login='other', __typename='Bot')
+        say = lambda who, words, m=8, **more: self.robot(words, m, author=who, **more)
+        self.pulls(self.pull(comments=[say(person, 'hello'), say(robot, 'coverage'), say(dict(login=ME, __typename='User'), '@codeant-ai: review'), say(None, 'gone')],
+                             reviews=[say(person, 'good', state='APPROVED', submittedAt=ago(7)), say(person, '', state='COMMENTED', submittedAt=ago(7)), say(person, 'draft', state='PENDING', submittedAt=None)],
+                             remarks=[self.remark(8, comments=dict(nodes=[say(person, 'why?')])), self.remark(8, comments=dict(nodes=[]))]))
+        self.run_it()
+        self.assertEqual(self.told(), ['💬 댓글 · **kim** · [보기](https://github.com/c8)\n> hello\n💬 댓글 · **?** · [보기](https://github.com/c8)\n> gone\n'
+                                       '💬 코드 댓글 · **kim** · [보기](https://github.com/c8)\n> why?\n✅ 승인 · **kim** · [보기](https://github.com/c8)\n> good'])
+
+    def test_what_is_open_now(self):
+        self.pulls(self.pull(5, comments=[self.risk('High', 600)]), self.pull(6, author=dict(login='dependabot', __typename='Bot')), self.pull(7, state='MERGED', mergedAt=ago(700), updatedAt=ago(700)))
+        self.run_it('workflow_dispatch', EXISTING='true')
+        self.assertEqual([m['embeds'][0]['description'] for m in self.first()], ['🌱 내가 연 PR\n지금: 🔴 위험 높음', '🌱 새 PR'])
+        self.assertIn('GitHub와 연결됐어요', World.posts[0]['content'])
+
+    def test_a_token_that_may_not(self):
+        """GraphQL answers 200 and leaves out what the token may not see. That must not look like a quiet day."""
+        self.completed = [('success', ago(20))]
+        for kind, reason in ('FORBIDDEN', '토큰이 만료됐거나'), ('NOT_FOUND', '토큰이 만료됐거나'), ('OTHER', '다음 실행이 다시'):
+            World.posts = []
+            World.answers['/graphql'] = dict(data=dict(repository=None), errors=[dict(type=kind, message=SECRET)])
+            with self.assertRaisesRegex(web.Problem, '^my project: (403|no answer)$'):
+                self.run_it()
+            self.assertIn(reason, World.posts[0]['content'])
+
+    def test_only_its_own_token(self):
+        self.pulls(self.pull())
+        self.run_it()
+        self.assertEqual({token for path, _, token in World.requests if path == '/graphql' or path.startswith('/repos/me/home')}, {f'Bearer {self.TOKEN}'})
+
+    def test_not_set_up_yet(self):
+        self.assertEqual((self.run_it(PROJECT_TOKEN=''), self.run_it(PROJECT_REPOSITORY=''), World.requests), (0, 0, []))
+        self.assertIn('PROJECT_REPOSITORY', self.out.getvalue())
+
+    def test_the_log_says_nothing(self):
+        World.answers |= {f'/repos/me/{SECRET}/actions/runs': dict(workflow_runs=[])}
+        self.pulls(self.pull(title=SECRET, comments=[self.risk('High', 8, SECRET)], remarks=[self.remark(8, SECRET)]))
+        self.run_it(PROJECT_REPOSITORY=f'me/{SECRET}')
+        self.assertEqual(self.out.getvalue(), '1 with news, 1 new messages\n')
+        self.assertIn(SECRET, json.dumps(World.threads))
+
+
 class Codeberg(Case):
     def setUp(self):
         super().setUp()
