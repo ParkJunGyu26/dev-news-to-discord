@@ -14,12 +14,13 @@ import unittest
 from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
+import bot
 import forges
 import notify
 import web
 
 NOW = datetime(2026, 12, 28, 12, 0, tzinfo=timezone.utc)
-ME, PERSONAL, WORKFLOW, CODEBERG = 'me', 'ghp_personal', 'ghs_workflow', 'codebergtoken'
+ME, PERSONAL, WORKFLOW, CODEBERG, BOT = 'me', 'ghp_personal', 'ghs_workflow', 'codebergtoken', 'bottoken'
 SECRET = 'SECRET-title-or-name'
 
 
@@ -37,9 +38,12 @@ Refusal = namedtuple('Refusal', 'status answer extra')
 class World(BaseHTTPRequestHandler):
     """answers: path without query -> value, or a function of the query. Every request is kept."""
     answers, requests, posts, discord = {}, [], [], []
+    channel, threads, asked, trouble, number = [], {}, [], {}, 1000  # What the bot sees. channel: newest first; trouble: 'METHOD path' -> what goes wrong, one after the other
 
     def do_GET(self):
         url = urlsplit(self.path)
+        if url.path.startswith('/bot/'):
+            return self.bot('GET', url)
         query = {k: v[0] for k, v in parse_qs(url.query).items()}
         World.requests.append((url.path, query, self.headers.get('Authorization')))
         answer = World.answers.get(url.path, 404)
@@ -53,16 +57,67 @@ class World(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+        if self.path.startswith('/bot/'):
+            return self.bot('POST', urlsplit(self.path), body)
         if urlsplit(self.path).path == '/graphql':
             World.requests.append(('/graphql', body['variables'], self.headers.get('Authorization')))
             answer = World.answers.get('/graphql', {'data': {'search': {'nodes': []}}})
+            answer = answer(body['variables']['q']) if callable(answer) else answer
             return self.reply(answer if isinstance(answer, int) else 200, answer)
         status = World.discord.pop(0) if World.discord else 200
         if status == 'long':
             return self.reply(429, {}, {'Retry-After': '7200'})
         if status == 200:
             World.posts.append(body)
+            World.written('webhook', **body)
         self.reply(status, {}, {'Retry-After': '0.5'} if status == 429 else {})
+
+    def do_PUT(self):
+        self.bot('PUT', urlsplit(self.path), json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+
+    @staticmethod
+    def written(who, **message):
+        World.number += 1
+        World.channel.insert(0, dict(id=str(World.number), author=dict(id=who), embeds=[]) | message)
+        return World.channel[0]
+
+    def bot(self, method, url, body=None):
+        path = url.path.removeprefix('/bot')
+        World.asked.append((method, path, body))
+        if self.headers.get('Authorization') != f'Bot {BOT}':
+            return self.reply(401, {})
+        self.server.agents.add(self.headers['User-Agent'])
+        trouble = World.trouble.get(f'{method} {path}') or [None]
+        trouble = trouble.pop(0) if len(trouble) > 1 else trouble[0]  # The last one stays.
+        if isinstance(trouble, tuple):
+            return self.reply(trouble[0], {}, trouble[1])
+        status, answer = (trouble, {}) if trouble and trouble != 'lost' else self.act(method, path, {k: v[0] for k, v in parse_qs(url.query).items()}, body)
+        self.reply(502 if trouble == 'lost' else status, answer)
+
+    def act(self, method, path, query, body):
+        """Like Discord's documentation. Channel 1 on server 9, which belongs to person 42; a thread has the number of its message."""
+        _, kind, place, *rest = path.split('/')
+        message = next((m for m in World.channel if rest[:1] == ['messages'] and rest[1:2] == [m['id']]), None)
+        if method == 'GET' and rest != ['messages']:
+            return {'/users/@me': (200, dict(id='robot')), '/guilds/9': (200, dict(owner_id='42'))}.get(path, (404, {}))
+        if method == 'GET':
+            return 200, [m for m in World.channel if int(m['id']) < int(query.get('before', 10 ** 9))][:min(int(query['limit']), 100)]
+        if rest[-1] == 'threads':
+            if not message or message['id'] in World.threads or not 1 <= len(body['name']) <= 100:
+                return 400 if message else 404, {}
+            World.threads[message['id']] = message['thread'] = dict(id=message['id'], name=body['name'], duration=body['auto_archive_duration'], members=[], posts=[])
+            World.written('robot', type=18, content=body['name'])  # Discord says so in the channel if the message is not brand new.
+            return 201, {}
+        if place != '1' and not World.threads.get(place):
+            return 404, {}
+        if rest[0] == 'thread-members':
+            World.threads[place]['members'].append(rest[1])
+            return 204, None
+        if place == '1':
+            same = next((m for m in World.channel if body.get('enforce_nonce') and m.get('nonce') == body['nonce']), None)
+            return 200, same or World.written('robot', **body)
+        World.threads[place]['posts'].append(body)
+        return 200, {}
 
     def reply(self, status, answer, extra=None):
         body = json.dumps(answer).encode()
@@ -81,17 +136,18 @@ class Case(unittest.TestCase):
         self.server = ThreadingHTTPServer(('127.0.0.1', 0), World)
         threading.Thread(target=self.server.serve_forever, args=(0.01,), daemon=True).start()
         self.base = f'http://127.0.0.1:{self.server.server_port}'
-        self.waits = []
-        for patch in (mock.patch.object(forges.GitHub, 'api', self.base), mock.patch.object(forges.Codeberg, 'api', self.base),
+        self.waits, self.server.agents = [], set()
+        for patch in (mock.patch.object(forges.GitHub, 'api', self.base), mock.patch.object(forges.Codeberg, 'api', self.base), mock.patch.object(bot.Bot, 'api', self.base + '/bot'),
                       mock.patch.object(notify, 'WEBHOOK', re.escape(self.base) + r'/hook'), mock.patch.object(web.time, 'sleep', self.waits.append)):
             patch.start()
             self.addCleanup(patch.stop)
         self.addCleanup(self.server.server_close)
         self.addCleanup(self.server.shutdown)
         World.answers, World.requests, World.posts, World.discord = {}, [], [], []
+        World.channel, World.threads, World.asked, World.trouble = [], {}, [], {}
         self.success, self.completed = [ago(20)], [('success', ago(20))]
         World.answers |= {'/repos/me/tool/actions/runs/7': dict(created_at=ago(0), workflow_id=3), '/repos/me/tool/actions/workflows/3/runs': self.runs,
-                          '/repos/me/tool': dict(pushed_at=ago(60)), '/notifications': [], '/user': user(ME), '/repos/issues/search': []}
+                          '/repos/me/tool': dict(pushed_at=ago(60)), '/notifications': [], '/user': user(ME), '/repos/issues/search': [], '/hook': dict(channel_id='1', guild_id='9')}
 
     def runs(self, query):
         if query['status'] == 'success':
@@ -403,6 +459,280 @@ class GitHub(Case):
         self.assertEqual((self.run_it(NOTIFICATIONS_TOKEN=''), self.run_it(DISCORD_WEBHOOK=' '), World.requests), (0, 0, []))
         self.assertEqual(self.run_it(event='workflow_dispatch', NOTIFICATIONS_TOKEN=''), 1)
         self.assertEqual(self.run_it(DISCORD_WEBHOOK='https://evil.example/hook'), 1)
+
+
+class WithBot(Case):
+    """One message for each pull request and issue, everything else in its thread."""
+    thread, comment, review, failing = GitHub.thread, GitHub.comment, GitHub.review, GitHub.failing
+    PULL, ISSUE = 'https://github.com/them/project/pull/5', 'https://github.com/them/project/issues/6'
+
+    def run_it(self, name='github', event='schedule', **env):
+        return super().run_it(name, event, **dict(DISCORD_BOT_TOKEN=BOT) | env)
+
+    def opened(self, *found):
+        """(address, minutes, still open) of what I opened. GitHub finds it by the words of the search."""
+        def answer(q):
+            words, start = q.split(), re.search('created:>=([^ ]+)', q)
+            nodes = [dict(number=int(url.rsplit('/', 1)[1]), title='Fix ' + url.rsplit('/', 1)[1], url=url, createdAt=ago(minutes), commits=dict(nodes=[]), repository=dict(nameWithOwner='them/project'))
+                     for url, minutes, still in found if ('is:pr' in words) == ('/pull/' in url) and (still or 'is:open' not in words) and (not start or ago(minutes) >= start[1])]
+            return dict(data=dict(search=dict(nodes=nodes)))
+        World.answers['/graphql'] = answer
+
+    def first(self):
+        """The bot's messages in the channel, oldest first."""
+        return [m for m in reversed(World.channel) if m['author']['id'] == 'robot' and m['embeds']]
+
+    def told(self, url=PULL):
+        """What stands in the thread of a pull request or issue."""
+        message, = [m for m in self.first() if m['embeds'][0]['url'] == url]
+        return [post['embeds'][0]['description'] if 'embeds' in post else post['content'] for post in World.threads[message['id']]['posts']]
+
+    def count(self, method, path):
+        return len([1 for m, p, _ in World.asked if m == method and re.fullmatch(path, p)])
+
+    def test_opening_makes_one_message_and_no_thread(self):
+        self.opened((self.PULL, 10, True), (self.ISSUE, 8, False), ('https://github.com/them/project/pull/7', 4, True), ('https://github.com/them/project/pull/8', 25, True))
+        self.run_it()
+        self.assertEqual([m['embeds'] for m in self.first()], [
+            [dict(title='them/project#5 Fix 5', url=self.PULL, description='🌱 내가 연 PR', color=forges.BLUE, footer=dict(text='GitHub · them/project#5'))],
+            [dict(title='them/project#6 Fix 6', url=self.ISSUE, description='🌱 내가 연 이슈', color=forges.BLUE, footer=dict(text='GitHub · them/project#6'))]])
+        self.assertEqual((World.threads, World.posts), ({}, []))
+        self.assertEqual(self.out.getvalue(), '0 with news, 2 new messages\n')
+
+    def test_a_repeated_run_makes_no_second_message(self):
+        self.opened((self.PULL, 10, True))
+        self.run_it()
+        self.run_it()
+        self.assertEqual(len(self.first()), 1)
+        self.assertEqual(self.out.getvalue(), '0 with news, 0 new messages\n')
+
+    def test_a_lost_answer_makes_no_second_message(self):
+        """Discord did it, but the answer did not arrive, so call() asks again."""
+        self.opened((self.PULL, 10, True))
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(8)])]
+        World.trouble = {'POST /channels/1/messages': ['lost', None], f'POST /channels/1/messages/{World.number + 1}/threads': ['lost', None]}
+        self.run_it()
+        self.assertEqual((len(self.first()), len(self.told()), World.posts), (1, 1, []))
+
+    def test_the_first_event_starts_the_thread_and_the_second_uses_it(self):
+        self.opened((self.PULL, 10, True))
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)])]
+        self.run_it()
+        thread, = World.threads.values()
+        self.assertEqual((thread['name'], thread['duration'], thread['members']), ('them/project#5 Fix 5', 10080, ['42']))
+        self.assertEqual(self.told(), ['💬 댓글 · 메인테이너 **kim** · [보기](https://github.com/c9)\n> hello'])
+        World.answers['/notifications'] = [self.thread(timeline=[self.review(8, 'approved'), dict(event='merged', created_at=ago(6), actor=user('lee'))])]
+        self.run_it()
+        self.assertEqual(self.told()[1:], ['✅ 승인 · 메인테이너 **kim** · [보기](https://github.com/r8)\n🎉 병합 · 메인테이너 **lee** · [보기](https://github.com/them/project/pull/5)'])
+        self.assertEqual((len(self.first()), thread['members'], World.posts), (1, ['42'], []))
+
+    def test_an_event_without_a_message_makes_both(self):
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)]), self.thread(6, kind='Issue', reason='mention')]
+        self.run_it()
+        self.assertEqual([m['embeds'][0] for m in self.first()], [dict(title=f'them/project#{n} Fix {n}', url=url, footer=dict(text=f'GitHub · them/project#{n}')) for n, url in ((6, self.ISSUE), (5, self.PULL))])
+        self.assertEqual((len(self.told()), self.told(self.ISSUE), World.posts), (1, ['🔔 나를 부름'], []))
+
+    def test_a_failed_test_goes_into_the_thread(self):
+        World.answers['/graphql'] = lambda q: dict(data=dict(search=dict(nodes=[self.failing(('FAILURE', ago(8)))] if 'updated-desc' in q else [])))
+        self.run_it()
+        self.assertEqual((self.told(), World.posts), (['❌ 실패 (test\\_1) · [보기](https://github.com/them/project/pull/5/checks)'], []))
+
+    def test_a_message_far_back_is_found(self):
+        self.opened((self.PULL, 10, True))
+        self.run_it()
+        for number in range(150):
+            World.written('somebody', embeds=[dict(url=self.PULL)] if number % 2 else [])  # Only the bot's own ones count.
+        World.asked, World.answers['/notifications'] = [], [self.thread(timeline=[self.comment(9)])]
+        self.opened()
+        self.run_it()
+        self.assertEqual((len(self.first()), len(self.told()), self.count('GET', '/channels/1/messages')), (1, 1, 2))
+
+    def test_the_search_for_a_message_ends(self):
+        for _ in range(1050):
+            World.written('somebody')
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)])]
+        self.run_it()
+        self.assertEqual((len(self.told()), self.count('GET', '/channels/1/messages')), (1, 10))
+
+    def test_the_channel_is_read_once_and_only_for_something(self):
+        self.run_it()
+        self.assertEqual(World.asked, [])
+        World.answers['/notifications'] = [self.thread(n, timeline=[self.comment(9)]) for n in range(1, 6)]
+        self.run_it()
+        self.assertEqual((len(self.first()), self.count('GET', '/channels/1/messages'), self.count('GET', '/guilds/9'), self.count('GET', '/users/@me')), (5, 1, 1, 1))
+        self.assertEqual({agent.split('(')[0] for agent in self.server.agents}, {'DiscordBot '})
+
+    def test_news_without_a_number_stays_in_the_channel(self):
+        World.answers['/notifications'] = [self.thread(4, kind='Discussion', reason='mention'), self.thread(timeline=[self.comment(9)])]
+        self.run_it()
+        self.assertEqual([c['footer']['text'] for c in self.cards()], ['GitHub · them/project'])
+        self.assertEqual((len(World.threads), len(self.told())), (1, 1))
+        World.asked, World.answers['/notifications'] = [], World.answers['/notifications'][:1]
+        self.run_it()
+        self.assertEqual((World.asked, len(self.cards())), ([], 2))
+
+    def test_without_a_bot_nothing_changes(self):
+        self.opened((self.PULL, 10, True))
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)])]
+        for event in 'schedule', 'workflow_dispatch':
+            World.posts = []
+            self.run_it(event=event, DISCORD_BOT_TOKEN=' ', EXISTING='true')
+            self.assertEqual((len(self.cards()), World.asked, self.first()), (1, [], []))
+            self.assertEqual(self.out.getvalue(), '1 with news\n')
+        self.assertFalse([path for path, q, _ in World.requests if path == '/hook' or path == '/graphql' and 'updated-desc' not in q['q']])
+
+    def test_a_bot_that_may_not_is_named(self):
+        self.opened((self.PULL, 10, True))
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)]), self.thread(4, kind='Discussion', reason='mention')]
+        counted = 403, {'X-RateLimit-Remaining': '0', 'X-RateLimit-Bucket': 'abc'}
+        for trouble in 'GET /users/@me', 'GET /channels/1/messages', 'POST /channels/1/messages', 'POST /channels/1/messages/{}/threads', 'POST /channels/{}/messages':
+            for refusal in 403, counted:
+                World.channel, World.threads, World.posts = [], {}, []
+                World.trouble = {trouble.format(World.number + 1): [refusal]}
+                for _ in range(2):  # The next run fails in the same place and leaves nothing twice.
+                    with self.assertRaisesRegex(web.Problem, '^Discord bot: 403$'):
+                        self.run_it()
+                    self.assertLessEqual(len(self.first()), 1)
+                self.assertEqual([re.sub(' 다시 .*', '', post['content']) for post in World.posts], ['❌ 디스코드 봇이 GitHub 소식을 보내지 못했어요. 봇의 토큰과 권한, 그리고 서버에 초대했는지 확인해 주세요.'] * 2)
+                World.trouble = {}
+                self.run_it()
+                self.assertEqual((len(self.first()), len(self.told()), len(self.cards())), (1, 1, 1))
+
+    def test_a_wrong_token_and_a_bot_that_is_away(self):
+        self.opened((self.PULL, 10, True))
+        with self.assertRaisesRegex(web.Problem, '^Discord bot: 401$'):
+            self.run_it(DISCORD_BOT_TOKEN='old')
+        self.assertRegex(World.posts[0]['content'], '디스코드 봇이 .* 토큰과 권한')
+        World.posts, World.trouble = [], {'GET /users/@me': [503]}
+        with self.assertRaisesRegex(web.Problem, '^Discord bot: 503$'):
+            self.run_it()
+        self.assertRegex(World.posts[0]['content'], '디스코드 봇이 .* 다음 실행이 다시 시도해요')
+        World.posts, World.trouble, World.answers['/notifications'] = [], {}, 401
+        with self.assertRaisesRegex(web.Problem, '^notifications: 401$'):
+            self.run_it()
+        self.assertRegex(World.posts[0]['content'], 'GitHub 알림을 읽지 못했어요. 토큰이')
+
+    def test_a_history_that_it_may_not_read_is_not_an_empty_channel(self):
+        self.opened((self.PULL, 10, True))
+        World.trouble = {'GET /channels/1/messages/1': [403]}
+        with self.assertRaisesRegex(web.Problem, '^Discord bot: 403$'):
+            self.run_it()
+        self.assertEqual(self.first(), [])
+
+    def test_by_hand_the_bot_is_tried_too(self):
+        self.run_it(event='workflow_dispatch')
+        self.assertIn('GitHub와 연결됐어요', World.posts[0]['content'])
+        World.posts, World.trouble = [], {'GET /channels/1/messages': [403]}
+        with self.assertRaises(web.Problem):
+            self.run_it(event='workflow_dispatch')
+        self.assertEqual([post['content'][0] for post in World.posts], ['❌'])
+
+    def test_a_deleted_thread_does_not_swallow_the_news(self):
+        for remembers in True, False:  # Whether the message still names its deleted thread.
+            World.channel, World.threads, World.posts = [], {}, []
+            World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)])]
+            self.run_it()
+            message, = self.first()
+            World.threads[message['id']] = None
+            if not remembers:
+                del message['thread']
+            World.answers['/notifications'] = [self.thread(timeline=[self.comment(8, words='later')]), self.thread(6, kind='Issue', timeline=[self.comment(8)])]
+            self.assertEqual(self.run_it(), 0)
+            self.assertIn('later', self.text())
+            self.assertEqual((len(self.cards()), len(self.first()), len(self.told(self.ISSUE))), (1, 2, 1))
+            World.channel.remove(message)  # With the message gone as well, both are made anew.
+            self.run_it()
+            self.assertEqual((len(self.cards()), len(self.told())), (1, 1))
+
+    def test_a_locked_thread_is_like_a_deleted_one(self):
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)])]
+        self.run_it()
+        self.first()[0]['thread']['thread_metadata'] = dict(locked=True)
+        World.trouble = {f'POST /channels/{self.first()[0]["id"]}/messages': [403]}
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual((len(self.cards()), len(self.first())), (1, 1))
+
+    def test_the_news_arrives_without_the_owner(self):
+        for number, path in enumerate(('GET /guilds/9', 'PUT /channels/{}/thread-members/42')):
+            World.channel, World.threads = [], {}
+            World.trouble, World.answers['/notifications'] = {path.format(World.number + 1): [403]}, [self.thread(timeline=[self.comment(9)])]
+            self.assertEqual(self.run_it(), 0)
+            self.assertEqual((len(self.told()), World.posts), (1, []))
+            self.assertEqual(self.out.getvalue(), 'The owner was not added to a thread: 403\n1 with news, 1 new messages\n')
+
+    def test_a_card_that_discord_refuses(self):
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)])]
+        World.trouble = {f'POST /channels/{World.number + 1}/messages': [400, None]}
+        self.run_it()
+        self.assertEqual((self.told(), World.posts), ([f'표시하지 못한 소식이 있어요.\n<{self.PULL}>'], []))
+        World.channel, World.threads, World.trouble = [], {}, {'POST /channels/1/messages': [400]}
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual((World.threads, len(self.cards())), ({}, 1))
+
+    def test_a_long_title(self):
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(9)])]
+        World.answers['/notifications'][0]['subject']['title'] = '긴 제목 ' * 100
+        self.run_it()
+        self.assertEqual((len(self.told()), World.posts), (1, []))
+
+    def test_existing_ones_are_added_once(self):
+        self.opened((self.PULL, 90000, True), (self.ISSUE, 5000, True), ('https://github.com/them/project/pull/4', 90 * 24 * 60 + 60, True), ('https://github.com/them/project/pull/7', 4000, False), ('https://github.com/them/project/pull/8', 10, False))
+        self.run_it()
+        self.assertEqual([m['embeds'][0]['url'][-1] for m in self.first()], ['8'])
+        for _ in range(2):
+            self.run_it(event='workflow_dispatch', QUIET='true', EXISTING='true')
+            self.assertEqual([m['embeds'][0]['url'][-1] for m in self.first()], ['8', '5', '6'])
+        self.assertEqual((World.threads, World.posts), ({}, []))
+
+    def test_what_is_looked_for(self):
+        self.run_it(EXISTING='true')
+        searches = [set(q['q'].split()) for path, q, _ in World.requests if path == '/graphql' and 'updated-desc' not in q['q']]
+        self.assertEqual([sorted(s & {'is:pr', 'is:issue', 'is:open', f'created:>={ago(25)}'}) for s in searches],
+                         [[f'created:>={ago(25)}', 'is:pr'], [f'created:>={ago(25)}', 'is:issue'], ['is:open', 'is:pr'], ['is:issue', 'is:open']])
+        self.assertTrue(all({'is:public', 'archived:false', 'author:me', '-user:me'} <= s for s in searches))
+
+    def test_private_and_own_repositories_stay_out(self):
+        World.answers['/notifications'] = [self.thread(1, repo='work/hidden', private=True, timeline=[self.comment(5)]), self.thread(2, repo='Me/mine', timeline=[self.comment(5)])]
+        self.run_it()
+        self.assertEqual((World.asked, World.posts), ([], []))
+
+    def test_nobody_can_be_called(self):
+        self.opened((self.PULL, 10, True))
+        World.answers['/notifications'] = [self.thread(timeline=[self.comment(9, words='@everyone <@1>')])]
+        self.run_it()
+        posts = [body for method, path, body in World.asked if method == 'POST' and path.endswith('/messages')]
+        self.assertEqual([post['allowed_mentions'] for post in posts], [dict(parse=[])] * 2)
+
+    def test_codeberg(self):
+        page = 'https://codeberg.org/them/project/pulls/5'
+        found = lambda number, repo='them/project', at=ago(10), pull=None: dict(
+            id=f'{repo}{number}', number=number, title=f'Fix {number}', html_url=f'https://codeberg.org/{repo}/{"pulls" if pull else "issues"}/{number}', created_at=at, pull_request=pull, repository=dict(full_name=repo))
+        searches = []
+
+        def search(query):
+            searches.append(query)
+            return {'pulls': []}.get(query.get('type'), [found(5, pull=dict(merged=False)), found(6), found(7, at=ago(4000)), found(8, 'Me/mine'), found(9, 'work/hidden'), found(10, 'work/limited')])
+        World.answers |= {'/repos/issues/search': search, '/repos/them/project': dict(private=False), '/repos/work/hidden': dict(private=True), '/repos/Me/mine': dict(private=False)}
+        self.run_it('codeberg')
+        self.assertEqual([(m['embeds'][0]['url'], m['embeds'][0]['description']) for m in self.first()], [(page, '🌱 내가 연 PR'), ('https://codeberg.org/them/project/issues/6', '🌱 내가 연 이슈')])
+        self.assertEqual([q for q in searches if 'type' not in q], [dict(created='true', state='all', since=ago(25), limit='50', page='1')])
+        World.answers |= {'/notifications': [Codeberg.thread(self)], '/repos/them/project/issues/5/timeline': [dict(type='comment', created_at=ago(9), user=user('kim'), body='hi', review_id=0, html_url=page + '#1')]}
+        self.run_it('codeberg', EXISTING='true')
+        self.assertEqual(([m['embeds'][0]['url'][-1] for m in self.first()], self.told(page)), (['5', '6', '7'], [f'💬 댓글 · **kim** · [보기]({page}#1)\n> hi']))
+        self.assertEqual([q['state'] for q in searches if 'type' not in q], ['all', 'all', 'open'])
+        self.assertEqual({token for path, _, token in World.requests if path.startswith('/repos/work') or path == '/repos/them/project'}, {None})
+        World.answers['/repos/them/project'] = 502
+        with self.assertRaisesRegex(web.Problem, '^repository: 502$'):
+            self.run_it('codeberg')
+
+    def test_the_log_says_nothing(self):
+        World.answers['/graphql'] = lambda q: dict(data=dict(search=dict(nodes=[dict(number=9, title=SECRET, url=f'https://github.com/{SECRET}/x/pull/9', createdAt=ago(9), repository=dict(nameWithOwner=f'{SECRET}/x'))]
+                                                                         if 'is:pr created' in q else [])), errors=[dict(message=SECRET)])
+        World.answers['/notifications'] = [self.thread(repo=f'{SECRET}/x', timeline=[self.comment(5, SECRET, SECRET)])]
+        World.trouble = {'GET /guilds/9': [403]}
+        self.run_it()
+        self.assertEqual(re.sub(r'(test results|what I opened): 1 errors\n', '', self.out.getvalue()), 'The owner was not added to a thread: 403\n1 with news, 2 new messages\n')
+        self.assertIn(SECRET, json.dumps(World.channel))
 
 
 class Codeberg(Case):

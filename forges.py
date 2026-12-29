@@ -1,4 +1,4 @@
-"""What happened on GitHub and on Codeberg, both in the same form. Another place only needs the same three methods."""
+"""What happened on GitHub and on Codeberg, both in the same form. Another place only needs the same four methods."""
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 import re
@@ -117,18 +117,30 @@ class GitHub:
                 found.append(event(at, who, roles.get(who, ''), what, words, e.get('html_url') or thread.url))
         return found
 
+    def mine(self, what, which, first, fields):
+        """What I opened in other people's public repositories."""
+        kind = 'PullRequest' if 'is:pr' in which else 'Issue'
+        query = f'query($q:String!){{search(query:$q,type:ISSUE,first:{first}){{nodes{{... on {kind}{{number title url repository{{nameWithOwner}} {fields}}}}}}}}}'
+        search = f'{which} is:public archived:false author:{self.me} -user:{self.me}'
+        answer, _ = self.get(what, '/graphql', body=dict(query=query, variables=dict(q=search)))
+        if errors := answer.get('errors'):
+            print(f'{what}: {len(errors)} errors')
+        if not (answer.get('data') or {}).get('search'):
+            raise Problem(what, 'no answer')
+        return filter(None, answer['data']['search']['nodes'])
+
+    def opened(self, since=None):
+        """What I opened since then. Without a time: everything of mine that is open now."""
+        when = f'created:>={utc(since)} sort:created-asc' if since else 'is:open sort:created-desc'
+        for kind, name in (('is:pr', 'PR'), ('is:issue', '이슈')):
+            for found in self.mine('what I opened', f'{kind} {when}', 100, 'createdAt'):
+                yield Thread(found['repository']['nameWithOwner'], str(found['number']), found['title'], found['url'], moment(found['createdAt']), f'내가 연 {name}')
+
     def failures(self):
         """The first failed test of the newest commit of each of my open pull requests."""
         checks = '{nodes{... on CheckRun{name result:conclusion at:completedAt} ... on StatusContext{name:context result:state at:createdAt}}}'
-        query = ('query($q:String!){search(query:$q,type:ISSUE,first:50){nodes{... on PullRequest{number title url repository{nameWithOwner} commits(last:1){nodes{commit{'
-                 'statusCheckRollup{first:contexts(first:100)' + checks + ' last:contexts(last:100)' + checks + '}}}}}}}}')
-        search = f'is:pr is:open is:public archived:false author:{self.me} -user:{self.me} sort:updated-desc'
-        answer, _ = self.get('test results', '/graphql', body=dict(query=query, variables=dict(q=search)))
-        if errors := answer.get('errors'):
-            print(f'test results: {len(errors)} errors')
-        if not (answer.get('data') or {}).get('search'):
-            raise Problem('test results', 'no answer')
-        for pull in filter(None, answer['data']['search']['nodes']):
+        fields = 'commits(last:1){nodes{commit{statusCheckRollup{first:contexts(first:100)' + checks + ' last:contexts(last:100)' + checks + '}}}}'
+        for pull in self.mine('test results', 'is:pr is:open sort:updated-desc', 50, fields):
             checks = (pull['commits']['nodes'] or [{'commit': {}}])[0]['commit'].get('statusCheckRollup') or {}
             failed = [(c['at'], c['name']) for part in checks.values() for c in part['nodes'] if c and c.get('at') and c['result'] in ('FAILURE', 'ERROR', 'TIMED_OUT', 'STARTUP_FAILURE')]
             if failed:
@@ -176,6 +188,23 @@ class Codeberg:
             if what:
                 found.append(event(e['created_at'], who, '', what, words, link))
         return [e._replace(role=MAINTAINER) if e.who in maintainers else e for e in found]
+
+    def public(self, repo):
+        """Read without the token, because the search does not say it."""
+        try:
+            return self.get('repository', f'/repos/{repo}')['private'] is False
+        except Problem as problem:
+            if problem.status not in GONE:
+                raise
+            return False
+
+    def opened(self, since=None):
+        """As on GitHub. The search only knows when something was changed, so older ones have to be left out here."""
+        when = f'state=all&since={utc(since)}' if since else 'state=open'
+        for found in pages(lambda page: self.get('what I opened', f'/repos/issues/search?created=true&{when}&limit=50&page={page}', True)):
+            repo, at = found['repository']['full_name'], moment(found['created_at'])
+            if repo.split('/')[0].lower() != self.me.lower() and not (since and at <= since) and self.public(repo):
+                yield Thread(repo, str(found['number']), found['title'], found['html_url'], at, f'내가 연 {"PR" if found.get("pull_request") else "이슈"}')
 
     def failures(self):
         for pull in self.get('my pull requests', '/repos/issues/search?type=pulls&state=open&created=true&limit=50', True):

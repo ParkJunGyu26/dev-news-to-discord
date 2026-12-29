@@ -5,15 +5,18 @@
 The logs of a public repository are public: only counts and reasons of failures are printed, never a title, a name or an address.
 """
 from datetime import timedelta
+from functools import partial
 import os
 import re
 import sys
 
+from bot import Bot
 from forges import BLUE, BOT, TALK, Codeberg, GitHub, moment
 from web import GONE, Problem, call
 
 FORGES = {'github': (GitHub, 'NOTIFICATIONS_TOKEN'), 'codeberg': (Codeberg, 'CODEBERG_TOKEN')}
 WEBHOOK = r'https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]+'
+RECENT = timedelta(days=90)  # What was opened earlier and is still open has mostly been forgotten.
 LAG = timedelta(minutes=5)  # A notification appears a little after its event.
 TAGS = r'</?(?:a|b|blockquote|br|code|details|div|em|h\d|hr|i|img|kbd|li|ol|p|picture|pre|source|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|ul)\b[^>]{0,500}>'
 
@@ -53,6 +56,11 @@ def plain(text, length=200):
     return re.sub(r'https?://[\w./?=&%#:~+@-]+|[\\`*_~|<>\[\]]|^[#-]', lambda m: m[0] if m[0].startswith('http') else '\\' + m[0], text if len(text) <= length else text[:length - 1] + '…')
 
 
+def frame(forge, thread, lines, color=BLUE):
+    place = thread.repo + (f'#{thread.number}' if thread.number else '')
+    return dict(title=f'{place} {thread.title}'.replace('](', '] (')[:200], url=thread.url, description='\n'.join(lines), color=color, footer=dict(text=f'{forge.name} · {place}'))
+
+
 def card(forge, thread, events, after, until):
     """What Discord shows of one thread, or None. Every event belongs to exactly one run, by its own time."""
     new = sorted((e for e in events if after < e.at <= until and e.who != forge.me and not (e.role == BOT and e.what in TALK)), key=lambda e: e.at)
@@ -69,9 +77,7 @@ def card(forge, thread, events, after, until):
         if thread.reason is None or not after < thread.updated <= until or any(thread.updated - LAG <= e.at <= thread.updated for e in events):
             return None  # Told by another run, or my own action.
         lines = [f'🔔 {thread.reason or "새 소식"}']
-    place = thread.repo + (f'#{thread.number}' if thread.number else '')
-    color = next((e.color for e in reversed(new) if e.color != BLUE), BLUE)
-    return dict(title=f'{place} {thread.title}'.replace('](', '] (')[:200], url=thread.url, description='\n'.join(lines), color=color, footer=dict(text=f'{forge.name} · {place}'))
+    return frame(forge, thread, lines, next((e.color for e in reversed(new) if e.color != BLUE), BLUE))
 
 
 def news(forge, after, until):
@@ -86,9 +92,15 @@ def news(forge, after, until):
                     raise  # The next run tries again, but one thread must not stop the others for ever.
             except (AttributeError, KeyError, TypeError, ValueError) as e:
                 print('One thread was not understood:', type(e).__name__)
-        yield card(forge, thread, events, after, until)
+        yield thread, card(forge, thread, events, after, until)
     for thread, event in failed.values():
-        yield card(forge, thread, [event], after, until)
+        yield thread, card(forge, thread, [event], after, until)
+
+
+def opened(forge, after, until, existing):
+    """Like an event, every opening belongs to one run. existing: also what I opened lately and is still open."""
+    threads = {t.url: t for t in [t for t in forge.opened(after) if after < t.updated <= until] + ([t for t in forge.opened() if t.updated > until - RECENT] if existing else [])}
+    return [frame(forge, t, [f'🌱 {t.reason}']) for t in sorted(threads.values(), key=lambda t: t.updated)]
 
 
 def messages(cards):
@@ -109,6 +121,28 @@ def send(webhook, **message):
     return call('Discord', f'{webhook}?wait=true', body=message | dict(allowed_mentions=dict(parse=[])))
 
 
+def show(post, group):
+    try:
+        post(embeds=group)
+    except Problem as problem:
+        if problem.status != 400:
+            raise
+        post(content='표시하지 못한 소식이 있어요.\n' + '\n'.join(f'<{c["url"]}>' for c in group))
+
+
+def gather(bot, mine, told):
+    """A message for each pull request and issue, its news in the thread. Returns what the channel has to take, because a thread was deleted for example."""
+    left = []
+    for c, new in [(c, True) for c in mine] + [(c, False) for c in told]:
+        try:
+            bot.open(c) if new else show(partial(bot.post, bot.thread(c)), [c])
+        except Problem as problem:
+            if problem.status not in (400, 404):
+                raise
+            left.append(c)
+    return left
+
+
 def main(name, env=os.environ):
     forge, needed = FORGES[name]
     webhook = env.get('DISCORD_WEBHOOK', '').strip().rstrip('/').removesuffix('/github')
@@ -123,25 +157,33 @@ def main(name, env=os.environ):
     try:
         forge = forge(env)
         after, until = runs.window()
-        cards = [c for c in news(forge, after, until) if c]
+        found = [(thread, c) for thread, c in news(forge, after, until) if c]
+        told = [c for thread, c in found if thread.number]
+        has_bot = bool(env.get('DISCORD_BOT_TOKEN', '').strip())
+        mine = opened(forge, after, until, env.get('EXISTING') == 'true') if has_bot else []
         left = runs.days_left(until) if after.date() != until.date() else 60
+        bot = Bot(env, webhook) if has_bot and (by_hand or mine or told) else None
+        if bot:
+            bot.read({c['url'] for c in mine + told})  # Before anything is sent: here it shows whether the bot works.
         if by_hand:
             send(webhook, content=f'{forge.name}와 연결됐어요. 새 소식이 생기면 여기로 보낼게요.')
+        cards = [c for thread, c in found if not (bot and thread.number)] + (gather(bot, mine, told) if bot else [])
         for group in messages(cards):
-            try:
-                send(webhook, embeds=group)
-            except Problem as problem:
-                if problem.status != 400:
-                    raise
-                send(webhook, content='표시하지 못한 소식이 있어요.\n' + '\n'.join(f'<{c["url"]}>' for c in group))
+            show(partial(send, webhook), group)
         if left <= 7:
             send(webhook, content=f'⚠️ {max(left, 0)}일 뒤에 이 알림이 멈춰요. GitHub은 공개 저장소가 60일 동안 그대로면 예약 실행을 꺼요. {env["GITHUB_REPOSITORY"]}의 README.md를 고쳐 저장하면 60일 늘어나요.')
     except Exception as e:
         if runs.untold():
-            reason = '토큰이 만료됐거나 권한이 모자라요.' if getattr(e, 'status', 0) in (401, 403) else '다음 실행이 다시 시도해요.'
-            send(webhook, content=f'❌ {FORGES[name][0].name} 알림을 읽지 못했어요. {reason} 다시 될 때까지 하루에 한 번만 알려요.')
+            what, reason = f'{FORGES[name][0].name} 알림을 읽지 못했어요.', '다음 실행이 다시 시도해요.'
+            if getattr(e, 'what', '') == Bot.name:
+                what = f'디스코드 봇이 {FORGES[name][0].name} 소식을 보내지 못했어요.'
+                if e.status in GONE + (401,):
+                    reason = '봇의 토큰과 권한, 그리고 서버에 초대했는지 확인해 주세요.'
+            elif getattr(e, 'status', 0) in (401, 403):
+                reason = '토큰이 만료됐거나 권한이 모자라요.'
+            send(webhook, content=f'❌ {what} {reason} 다시 될 때까지 하루에 한 번만 알려요.')
         raise
-    print(f'{len(cards)} with news')
+    print(f'{len(found)} with news' + (f', {bot.made} new messages' if bot else ''))
     return 0
 
 

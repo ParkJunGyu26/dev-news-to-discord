@@ -10,7 +10,7 @@ GONE = 403, 404, 410, 451  # Asking again will not help.
 class Problem(Exception):
     def __init__(self, what, status):
         super().__init__(f'{what}: {status}')
-        self.status = status
+        self.what, self.status = what, status
 
 
 class SameHost(request.HTTPRedirectHandler):
@@ -24,16 +24,17 @@ class SameHost(request.HTTPRedirectHandler):
 OPENER = request.build_opener(SameHost)
 
 
-def call(what, url, headers=None, body=None):
+def call(what, url, headers=None, body=None, method=None):
     headers = {'User-Agent': 'dev-news-to-discord', 'Content-Type': 'application/json'} | (headers or {})
     for attempt in range(4):
         wait = 2 ** attempt
         try:
-            with OPENER.open(request.Request(url, None if body is None else json.dumps(body).encode(), headers), timeout=20) as answer:
+            with OPENER.open(request.Request(url, None if body is None else json.dumps(body).encode(), headers, method=method), timeout=20) as answer:
                 return json.loads(answer.read() or b'null'), answer.headers
         except error.HTTPError as e:
             status = e.code
-            if status == 403 and (e.headers.get('Retry-After') or e.headers.get('X-RateLimit-Remaining') == '0' or b'rate limit' in e.read(5000).lower()):
+            used_up = e.headers.get('X-RateLimit-Remaining') == '0' and not e.headers.get('X-RateLimit-Bucket')  # Discord also counts what it refuses, and says 429 itself.
+            if status == 403 and (e.headers.get('Retry-After') or used_up or b'rate limit' in e.read(5000).lower()):
                 status = 429
             if status != 429 and status < 500:
                 break

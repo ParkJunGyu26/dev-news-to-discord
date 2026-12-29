@@ -8,6 +8,10 @@ on:
         description: 연결됐다는 메시지는 보내지 않기
         type: boolean
         default: false
+      existing:
+        description: 최근 90일에 열어 아직 열려 있는 내 PR과 이슈의 메시지도 만들기 (디스코드 봇이 있을 때만)
+        type: boolean
+        default: false
 permissions:
   actions: read
   contents: read
@@ -23,9 +27,11 @@ jobs:
       - run: python3 notify.py github
         env:
           QUIET: ${{ inputs.quiet }}
+          EXISTING: ${{ inputs.existing }}
           GITHUB_TOKEN: ${{ github.token }}
           NOTIFICATIONS_TOKEN: ${{ secrets.NOTIFICATIONS_TOKEN }}
           DISCORD_WEBHOOK: ${{ secrets.DISCORD_WEBHOOK }}
+          DISCORD_BOT_TOKEN: ${{ secrets.DISCORD_BOT_TOKEN }}
       - name: 돌았다는 신호 보내기
         run: '[ -z "$HEALTHCHECK" ] || curl -fs -m 10 --retry 3 -o /dev/null "$HEALTHCHECK" || echo "The signal was not sent."'
         env:
