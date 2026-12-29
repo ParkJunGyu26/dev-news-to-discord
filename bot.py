@@ -2,6 +2,7 @@
 from functools import cached_property
 import hashlib
 
+from forges import MERGED
 from web import Problem, call
 
 PAGES = 10  # Of 100 messages each: how far back the message of a pull request or issue is looked for.
@@ -54,6 +55,19 @@ class Bot:
     @cached_property
     def owner(self):
         return self.ask(f'/guilds/{self.server}')['owner_id']
+
+    def mark(self, url, now, color):
+        """Writes into the message how things stand. An edit tells nobody. The news is out already, so a failure only leaves the old state."""
+        message = self.first[url]
+        shown = message['embeds'][0]
+        if f'지금: {MERGED[0]}' in (shown.get('description') or ''):
+            return  # Nothing comes after a merge, also not a late approval.
+        lines = [line for line in (shown.get('description') or '').split('\n') if line and not line.startswith('지금: ')]
+        card = {k: v for k, v in shown.items() if k in ('title', 'url')} | dict(description='\n'.join([*lines, f'지금: {now}']), color=color, footer=dict(text=shown['footer']['text']))
+        try:
+            self.first[url] = self.ask(f'/channels/{self.channel}/messages/{message["id"]}', dict(embeds=[card], allowed_mentions=dict(parse=[])), 'PATCH')
+        except Problem as problem:
+            print('The state of a message was not changed:', problem.status)
 
     def thread(self, card):
         """The number of the thread for this card, which is also the number of its message. Discord only tells those who are in a thread, so the owner is added to a new one."""

@@ -9,6 +9,7 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 from unittest import mock
@@ -73,7 +74,9 @@ class World(BaseHTTPRequestHandler):
         self.reply(status, {}, {'Retry-After': '0.5'} if status == 429 else {})
 
     def do_PUT(self):
-        self.bot('PUT', urlsplit(self.path), json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+        self.bot(self.command, urlsplit(self.path), json.loads(self.rfile.read(int(self.headers['Content-Length']))))
+
+    do_PATCH = do_PUT
 
     @staticmethod
     def written(who, **message):
@@ -102,6 +105,11 @@ class World(BaseHTTPRequestHandler):
             return {'/users/@me': (200, dict(id='robot')), '/guilds/9': (200, dict(owner_id='42'))}.get(path, (404, {}))
         if method == 'GET':
             return 200, [m for m in World.channel if int(m['id']) < int(query.get('before', 10 ** 9))][:min(int(query['limit']), 100)]
+        if method == 'PATCH':
+            if not message or message['author']['id'] != 'robot':
+                return 403 if message else 404, {}
+            message.update(embeds=body['embeds'])
+            return 200, {k: v for k, v in message.items() if k != 'thread'}
         if rest[-1] == 'threads':
             if not message or message['id'] in World.threads or not 1 <= len(body['name']) <= 100:
                 return 400 if message else 404, {}
@@ -683,6 +691,129 @@ class WithBot(Case):
             self.run_it(event='workflow_dispatch', QUIET='true', EXISTING='true')
             self.assertEqual([m['embeds'][0]['url'][-1] for m in self.first()], ['8', '5', '6'])
         self.assertEqual((World.threads, World.posts), ({}, []))
+
+    def typed(self, *addresses, event='workflow_dispatch', name='github', **env):
+        """A start by hand with these addresses."""
+        with tempfile.NamedTemporaryFile('w', suffix='.json') as file:
+            json.dump(dict(inputs=dict(history=' '.join(addresses))), file)
+            file.flush()
+            return self.run_it(name, event, **dict(QUIET='true', GITHUB_EVENT_PATH=file.name) | env)
+
+    def past(self, url, at, *timeline, who=ME):
+        """A pull request or issue with everything that has happened to it."""
+        repo, kind, number = re.fullmatch(r'https://github\.com/(.+)/(pull|issues)/(\d+)', url).groups()
+        World.answers |= {f'/repos/{repo}/issues/{number}': dict(title=f'Fix {number}', user=user(who), html_url=url, created_at=at) | (dict(pull_request=dict(merged_at=None)) if kind == 'pull' else {}),
+                          f'/repos/{repo}/issues/{number}/timeline': list(timeline), f'/repos/{repo}/pulls/{number}/comments': []}
+
+    def looks(self, url=PULL):
+        embed, = [m['embeds'][0] for m in self.first() if m['embeds'][0]['url'] == url]
+        return embed.get('description'), embed.get('color')
+
+    def test_the_past_goes_into_the_thread_once(self):
+        self.past(self.PULL, '2026-08-01T00:00:00Z', self.comment(0, ME, 'mine') | dict(created_at='2026-08-02T00:00:00Z'), self.comment(0, 'guest', 'me too', 'NONE') | dict(created_at='2026-08-02T16:00:00Z'),
+                  self.review(0, 'approved') | dict(submitted_at='2026-08-03T00:00:00Z'), self.comment(0, 'helper', 'coverage', user=user('helper', 'Bot')) | dict(created_at='2026-08-03T00:00:00Z'),
+                  dict(event='merged', created_at='2026-08-03T15:30:00Z', actor=user('lee')))
+        self.past(self.ISSUE, '2026-07-01T00:00:00Z')
+        for _ in range(2):
+            self.assertEqual(self.typed(self.PULL, self.ISSUE, self.PULL + '#c1', 'https://codeberg.org/them/project/issues/6'), 0)
+            self.assertEqual([m['embeds'][0]['url'] for m in self.first()], [self.ISSUE, self.PULL])  # The oldest first.
+            self.assertEqual(self.told(), ['2026-08-03 💬 댓글 · **guest** · [보기](https://github.com/c0)\n> me too\n2026-08-03 ✅ 승인 · 메인테이너 **kim** · [보기](https://github.com/r0)\n'
+                                           f'2026-08-04 🎉 병합 · 메인테이너 **lee** · [보기]({self.PULL})'])  # The days of Korea.
+            self.assertEqual((self.looks(), self.looks(self.ISSUE)), (('🌱 내가 연 PR\n지금: 🎉 병합 (2026-08-04)', forges.GREEN), ('🌱 내가 연 이슈', forges.BLUE)))
+            self.assertEqual((len(World.threads), World.posts), (1, []))
+        self.assertEqual(self.out.getvalue(), '0 with news, 0 new messages\n')
+
+    def test_the_past_and_the_news_of_the_same_run(self):
+        self.opened((self.PULL, 4000, True))
+        timeline = self.comment(3000, words='old'), self.comment(9, words='new'), self.comment(2, words='next')
+        World.answers['/notifications'] = [self.thread(timeline=timeline)]
+        self.past(self.PULL, ago(4000), *timeline)
+        self.typed(self.PULL, EXISTING='true')
+        self.assertEqual([re.findall('> (.*)', words) for words in self.told()], [['old'], ['new']])
+        self.assertEqual(len(self.first()), 1)
+        timeline = dict(event='merged', created_at=ago(3000), actor=user('lee')), self.review(9, 'approved')
+        World.channel, World.threads, World.answers['/notifications'] = [], {}, [self.thread(timeline=timeline)]
+        self.past(self.PULL, ago(4000), *timeline)
+        self.typed(self.PULL)
+        self.assertEqual((len(self.told()), self.looks()[0]), (2, '🌱 내가 연 PR\n지금: 🎉 병합 (2026-12-26)'))
+
+    def test_a_message_that_is_there_gets_its_past(self):
+        self.opened((self.PULL, 10, True))
+        self.run_it()
+        self.past(self.PULL, ago(4000), self.review(3000, 'changes_requested', 'rename'))
+        self.typed(self.PULL)
+        self.assertEqual((len(self.first()), len(self.told()), self.looks()), (1, 1, ('🌱 내가 연 PR\n지금: ❌ 수정 요청 (2026-12-26)', forges.RED)))
+
+    def test_of_somebody_elses_only_what_came_after_my_first_word(self):
+        self.past(self.PULL, ago(9000), self.comment(8000, words='before'), self.comment(7000, ME), self.comment(6000, words='after'), who='kim')
+        self.past(self.ISSUE, ago(9000), self.comment(8000, words='before'), who='kim')
+        self.typed(self.PULL, self.ISSUE)
+        self.assertEqual(([re.findall('> (.*)', words) for words in self.told()], len(World.threads)), ([['after']], 1))
+        self.assertEqual((self.looks()[0], self.looks(self.ISSUE)[0]), ('🌱 내가 참여한 PR', '🌱 내가 참여한 이슈'))
+
+    def test_the_past_only_by_hand_and_with_a_bot(self):
+        self.past(self.PULL, ago(4000), self.comment(3000))
+        self.typed(self.PULL, event='schedule')
+        self.typed(self.PULL, DISCORD_BOT_TOKEN='')
+        self.typed()
+        self.run_it(event='workflow_dispatch', QUIET='true')
+        self.assertEqual((World.channel, World.asked, [path for path, *_ in World.requests if path.startswith('/repos/them')]), ([], [], []))
+
+    def test_an_address_that_leads_nowhere(self):
+        self.past(self.PULL, ago(4000), self.comment(3000))
+        self.assertEqual(self.typed(f'https://github.com/{SECRET}/x/pull/1', self.PULL), 0)
+        self.assertEqual((len(self.told()), self.out.getvalue()), (1, 'An address was not found: 404\n0 with news, 1 new messages\n'))
+        World.answers['/repos/them/project/issues/6'] = 502
+        with self.assertRaisesRegex(web.Problem, '^an address: 502$'):
+            self.typed(self.ISSUE)
+
+    def test_the_past_on_codeberg(self):
+        page = 'https://codeberg.org/them/project/pulls/5'
+        World.answers |= {'/repos/them/project/issues/5': dict(title='Fix 5', user=user('Me'), html_url=page, created_at=ago(4000), pull_request=dict(merged=True)),
+                          '/repos/them/project/issues/5/timeline': [dict(type='merge_pull', created_at=ago(3000), user=user('lee'), body='', review_id=0, html_url=page)]}
+        self.typed(page, self.PULL, name='codeberg')
+        self.assertEqual((self.told(page), self.looks(page)), ([f'2026-12-26 🎉 병합 · 메인테이너 **lee** · [보기]({page})'], ('🌱 내가 연 PR\n지금: 🎉 병합 (2026-12-26)', forges.GREEN)))
+        self.assertEqual({token for path, _, token in World.requests if path.startswith('/repos/them')}, {None})
+
+    def test_the_message_shows_how_things_stand(self):
+        self.opened((self.PULL, 10, True))
+        steps = ((self.review(9, 'approved', role='NONE', who='guest'), None, forges.BLUE), (self.review(9, 'approved'), '✅ 승인', forges.GREEN), (self.comment(9), '✅ 승인', forges.GREEN),
+                 (self.review(9, 'changes_requested'), '❌ 수정 요청', forges.RED), (dict(event='closed', created_at=ago(9), actor=user('lee')), '🚪 닫음', forges.RED),
+                 (dict(event='reopened', created_at=ago(9), actor=user('lee')), '🔁 다시 엶', forges.BLUE), (dict(event='merged', created_at=ago(9), actor=user('lee')), '🎉 병합', forges.GREEN),
+                 (self.review(9, 'approved'), '🎉 병합', forges.GREEN), (self.review(9, 'changes_requested'), '🎉 병합', forges.GREEN))
+        for number, (event, now, color) in enumerate(steps, 1):
+            World.answers['/notifications'] = [self.thread(timeline=[event])]
+            self.run_it()
+            self.assertEqual((self.looks(), len(self.told())), (('🌱 내가 연 PR' + (f'\n지금: {now} (2026-12-28)' if now else ''), color), number))
+        self.assertEqual((len(self.first()), World.posts), (1, []))
+        self.assertEqual({k: v for k, v in self.first()[0]['embeds'][0].items() if k not in ('description', 'color')}, dict(title='them/project#5 Fix 5', url=self.PULL, footer=dict(text='GitHub · them/project#5')))
+
+    def test_of_several_at_once_the_last_one_counts(self):
+        World.answers['/notifications'] = [self.thread(timeline=[self.review(9, 'changes_requested'), self.review(8, 'approved'), self.review(7, 'commented', 'nice'), self.review(2, 'changes_requested')])]
+        self.run_it()
+        self.assertEqual(self.looks(), ('지금: ✅ 승인 (2026-12-28)', forges.GREEN))
+        World.answers['/notifications'] = [self.thread(timeline=[dict(event='merged', created_at=ago(9), actor=user('lee')), self.review(8, 'approved')])]
+        self.run_it()
+        self.assertEqual(self.looks()[0], '지금: 🎉 병합 (2026-12-28)')
+
+    def test_the_past_of_a_message_far_back(self):
+        self.opened((self.PULL, 10, True))
+        self.run_it()
+        for _ in range(150):
+            World.written('somebody')
+        self.opened()
+        self.past(self.PULL, ago(4000), self.comment(3000))
+        World.asked = []
+        self.typed(self.PULL)
+        self.assertEqual((len(self.first()), len(self.told()), self.count('GET', '/channels/1/messages')), (1, 1, 2))
+
+    def test_the_news_arrives_without_the_state(self):
+        self.opened((self.PULL, 10, True))
+        World.answers['/notifications'] = [self.thread(timeline=[self.review(9, 'approved')])]
+        World.trouble = {f'PATCH /channels/1/messages/{World.number + 1}': [403]}
+        self.assertEqual(self.run_it(), 0)
+        self.assertEqual((len(self.told()), self.looks()[0], World.posts), (1, '🌱 내가 연 PR', []))
+        self.assertEqual(self.out.getvalue(), 'The state of a message was not changed: 403\n1 with news, 1 new messages\n')
 
     def test_what_is_looked_for(self):
         self.run_it(EXISTING='true')

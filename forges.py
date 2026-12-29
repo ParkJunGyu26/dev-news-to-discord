@@ -1,4 +1,4 @@
-"""What happened on GitHub and on Codeberg, both in the same form. Another place only needs the same four methods."""
+"""What happened on GitHub and on Codeberg, both in the same form. Another place only needs the same five methods."""
 from collections import namedtuple
 from datetime import datetime, timedelta, timezone
 import re
@@ -34,6 +34,20 @@ def failure(repo, pull, url, link, failed):
     """failed: (time, name) of every failed test. The first one counts, so that the same commit is told once."""
     at, name = min(failed, key=lambda f: moment(f[0]))
     return Thread(repo, str(pull['number']), pull['title'], url, moment(at), ''), event(at, None, name, FAILED, None, link)
+
+
+def chosen(me, page, read, addresses):
+    """The pull requests and issues at these addresses. Those of another place are left to its own workflow."""
+    for repo, number in dict.fromkeys(re.findall(re.escape(page) + r'/([\w.-]+/[\w.-]+)/(?:pulls?|issues)/(\d+)', addresses)):
+        try:
+            found = read(f'/repos/{repo}/issues/{number}')
+        except Problem as problem:
+            if problem.status not in GONE:
+                raise
+            print('An address was not found:', problem.status)
+            continue
+        whose = '연' if login(found['user']).lower() == me.lower() else '참여한'
+        yield Thread(repo, number, found['title'], found['html_url'], moment(found['created_at']), f'내가 {whose} {"PR" if found.get("pull_request") else "이슈"}')
 
 
 def pages(read):
@@ -117,6 +131,9 @@ class GitHub:
                 found.append(event(at, who, roles.get(who, ''), what, words, e.get('html_url') or thread.url))
         return found
 
+    def chosen(self, addresses):
+        return chosen(self.me, 'https://github.com', lambda path: self.get('an address', path)[0], addresses)
+
     def mine(self, what, which, first, fields):
         """What I opened in other people's public repositories."""
         kind = 'PullRequest' if 'is:pr' in which else 'Issue'
@@ -188,6 +205,9 @@ class Codeberg:
             if what:
                 found.append(event(e['created_at'], who, '', what, words, link))
         return [e._replace(role=MAINTAINER) if e.who in maintainers else e for e in found]
+
+    def chosen(self, addresses):
+        return chosen(self.me, 'https://codeberg.org', lambda path: self.get('an address', path), addresses)
 
     def public(self, repo):
         """Read without the token, because the search does not say it."""

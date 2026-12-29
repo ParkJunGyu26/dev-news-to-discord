@@ -12,6 +12,10 @@ on:
         description: 최근 90일에 열어 아직 열려 있는 내 PR과 이슈의 메시지도 만들기 (디스코드 봇이 있을 때만)
         type: boolean
         default: false
+      history:
+        description: 지난 소식까지 스레드에 넣을 PR과 이슈의 주소. 여러 개는 빈칸으로 나눔 (디스코드 봇이 있을 때만)
+        type: string
+        default: ''
 permissions:
   actions: read
   contents: read

@@ -4,19 +4,21 @@
 
 The logs of a public repository are public: only counts and reasons of failures are printed, never a title, a name or an address.
 """
-from datetime import timedelta
+from datetime import timedelta, timezone
 from functools import partial
+import json
 import os
 import re
 import sys
 
 from bot import Bot
-from forges import BLUE, BOT, TALK, Codeberg, GitHub, moment
+from forges import APPROVED, BLUE, BOT, CHANGES, CLOSED, MAINTAINER, MERGED, REOPENED, TALK, Codeberg, GitHub, moment
 from web import GONE, Problem, call
 
 FORGES = {'github': (GitHub, 'NOTIFICATIONS_TOKEN'), 'codeberg': (Codeberg, 'CODEBERG_TOKEN')}
 WEBHOOK = r'https://(?:(?:canary|ptb)\.)?discord(?:app)?\.com/api/(?:v\d+/)?webhooks/\d+/[\w-]+'
 RECENT = timedelta(days=90)  # What was opened earlier and is still open has mostly been forgotten.
+KOREA = timezone(timedelta(hours=9))
 LAG = timedelta(minutes=5)  # A notification appears a little after its event.
 TAGS = r'</?(?:a|b|blockquote|br|code|details|div|em|h\d|hr|i|img|kbd|li|ol|p|picture|pre|source|span|strong|sub|summary|sup|table|tbody|td|th|thead|tr|ul)\b[^>]{0,500}>'
 
@@ -61,18 +63,34 @@ def frame(forge, thread, lines, color=BLUE):
     return dict(title=f'{place} {thread.title}'.replace('](', '] (')[:200], url=thread.url, description='\n'.join(lines), color=color, footer=dict(text=f'{forge.name} · {place}'))
 
 
-def card(forge, thread, events, after, until):
-    """What Discord shows of one thread, or None. Every event belongs to exactly one run, by its own time."""
-    new = sorted((e for e in events if after < e.at <= until and e.who != forge.me and not (e.role == BOT and e.what in TALK)), key=lambda e: e.at)
+def told(forge, events, after, until):
+    return sorted((e for e in events if after < e.at <= until and e.who != forge.me and not (e.role == BOT and e.what in TALK)), key=lambda e: e.at)
+
+
+def write(events, dated=False):
     lines, length = [], 0
-    for index, e in enumerate(new):
+    for index, e in enumerate(events):
         who = f' · {e.role} **{plain(e.who, 40)}**'.replace('  ', ' ') if e.who else f' ({plain(e.role, 60)})'
-        line = f'{e.what}{who} · [보기]({e.link})' + (f'\n> {words}' if (words := plain(e.words)) else '')
+        line = (f'{e.at.astimezone(KOREA):%Y-%m-%d} ' if dated else '') + f'{e.what}{who} · [보기]({e.link})' + (f'\n> {words}' if (words := plain(e.words)) else '')
         length += len(line) + 1
         if length > 3000:
-            lines.append(f'… 외 {len(new) - index}건')
+            lines.append(f'… 외 {len(events) - index}건')
             break
         lines.append(line)
+    return lines
+
+
+def state(events, until):
+    """How things stand after these events, or None if they do not say. Everybody can approve, so only a maintainer's review counts."""
+    found = [e for e in events if e.at <= until and ((e.what, e.color) in (MERGED, CLOSED, REOPENED) or (e.what, e.color) in (APPROVED, CHANGES) and e.role == MAINTAINER)]
+    last = max(found, key=lambda e: (e.what == MERGED[0], e.at), default=None)
+    return last and (f'{last.what} ({last.at.astimezone(KOREA):%Y-%m-%d})', last.color)
+
+
+def card(forge, thread, events, after, until):
+    """What Discord shows of one thread, or None. Every event belongs to exactly one run, by its own time."""
+    new = told(forge, events, after, until)
+    lines = write(new)
     if not new:
         if thread.reason is None or not after < thread.updated <= until or any(thread.updated - LAG <= e.at <= thread.updated for e in events):
             return None  # Told by another run, or my own action.
@@ -92,15 +110,24 @@ def news(forge, after, until):
                     raise  # The next run tries again, but one thread must not stop the others for ever.
             except (AttributeError, KeyError, TypeError, ValueError) as e:
                 print('One thread was not understood:', type(e).__name__)
-        yield thread, card(forge, thread, events, after, until)
+        yield thread, card(forge, thread, events, after, until), state([e for e in events if after < e.at], until)
     for thread, event in failed.values():
-        yield thread, card(forge, thread, [event], after, until)
+        yield thread, card(forge, thread, [event], after, until), None
 
 
 def opened(forge, after, until, existing):
     """Like an event, every opening belongs to one run. existing: also what I opened lately and is still open."""
     threads = {t.url: t for t in [t for t in forge.opened(after) if after < t.updated <= until] + ([t for t in forge.opened() if t.updated > until - RECENT] if existing else [])}
     return [frame(forge, t, [f'🌱 {t.reason}']) for t in sorted(threads.values(), key=lambda t: t.updated)]
+
+
+def history(forge, addresses, after, until):
+    """For each address: its message, what earlier runs would have told as one card, and how things stand. Of somebody else's, only what came after my first word."""
+    for thread in sorted(forge.chosen(addresses), key=lambda t: t.updated):
+        events = forge.events(thread, thread.updated - LAG)
+        start = thread.updated - LAG if thread.reason.startswith('내가 연') else min((e.at for e in events if e.who == forge.me), default=until)
+        old = told(forge, events, start, after)
+        yield frame(forge, thread, [f'🌱 {thread.reason}']), old and frame(forge, thread, write(old, dated=True)), state(events, until)
 
 
 def messages(cards):
@@ -130,17 +157,31 @@ def show(post, group):
         post(content='표시하지 못한 소식이 있어요.\n' + '\n'.join(f'<{c["url"]}>' for c in group))
 
 
-def gather(bot, mine, told):
+def gather(bot, past, mine, new):
     """A message for each pull request and issue, its news in the thread. Returns what the channel has to take, because a thread was deleted for example."""
     left = []
-    for c, new in [(c, True) for c in mine] + [(c, False) for c in told]:
+    past = [p for p in past if not bot.first.get(p[0]['url'], {}).get('thread')]  # A thread has its history already, or it began without one.
+    for first, news, now in past + [(c, None, None) for c in mine] + [(None, c, now) for c, now in new]:
         try:
-            bot.open(c) if new else show(partial(bot.post, bot.thread(c)), [c])
+            if first:
+                bot.open(first)
+            if news:
+                show(partial(bot.post, bot.thread(news)), [news])
+            if now:
+                bot.mark((news or first)['url'], *now)
         except Problem as problem:
             if problem.status not in (400, 404):
                 raise
-            left.append(c)
+            left.append(news or first)
     return left
+
+
+def wanted(env):
+    """The addresses typed in at the start by hand. They are read from the file of the event, because the log shows every variable."""
+    if env.get('GITHUB_EVENT_NAME') != 'workflow_dispatch' or not env.get('GITHUB_EVENT_PATH'):
+        return ''
+    with open(env['GITHUB_EVENT_PATH'], encoding='utf-8') as file:
+        return (json.load(file).get('inputs') or {}).get('history') or ''
 
 
 def main(name, env=os.environ):
@@ -157,17 +198,18 @@ def main(name, env=os.environ):
     try:
         forge = forge(env)
         after, until = runs.window()
-        found = [(thread, c) for thread, c in news(forge, after, until) if c]
-        told = [c for thread, c in found if thread.number]
+        found = [(thread, c, now) for thread, c, now in news(forge, after, until) if c]
+        new = [(c, now) for thread, c, now in found if thread.number]
         has_bot = bool(env.get('DISCORD_BOT_TOKEN', '').strip())
         mine = opened(forge, after, until, env.get('EXISTING') == 'true') if has_bot else []
+        past = list(history(forge, wanted(env), after, until)) if has_bot else []
         left = runs.days_left(until) if after.date() != until.date() else 60
-        bot = Bot(env, webhook) if has_bot and (by_hand or mine or told) else None
+        bot = Bot(env, webhook) if has_bot and (by_hand or past or mine or new) else None
         if bot:
-            bot.read({c['url'] for c in mine + told})  # Before anything is sent: here it shows whether the bot works.
+            bot.read({c['url'] for c in [p[0] for p in past] + mine + [n[0] for n in new]})  # Before anything is sent: here it shows whether the bot works.
         if by_hand:
             send(webhook, content=f'{forge.name}와 연결됐어요. 새 소식이 생기면 여기로 보낼게요.')
-        cards = [c for thread, c in found if not (bot and thread.number)] + (gather(bot, mine, told) if bot else [])
+        cards = [c for thread, c, _ in found if not (bot and thread.number)] + (gather(bot, past, mine, new) if bot else [])
         for group in messages(cards):
             show(partial(send, webhook), group)
         if left <= 7:
